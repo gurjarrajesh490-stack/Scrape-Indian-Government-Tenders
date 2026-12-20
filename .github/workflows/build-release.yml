@@ -1,6 +1,18 @@
 name: Build Android APK & AAB
 
 on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "app/**"
+      - "gradle/**"
+      - "build.gradle.kts"
+      - "settings.gradle.kts"
+      - "gradle.properties"
+      - "debug.keystore.base64"
+      - ".github/workflows/build-release.yml"
   workflow_dispatch:
     inputs:
       release_tag:
@@ -11,10 +23,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: android-release-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
@@ -29,12 +45,22 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
+      - name: Accept Android SDK licenses
+        run: yes | sdkmanager --licenses >/dev/null 2>&1 || true
+
       - name: Make gradlew executable
         run: chmod +x gradlew
 
       - name: Ensure debug keystore exists on CI runner
         run: |
+          if [ ! -f debug.keystore ] && [ -s debug.keystore.base64 ]; then
+            echo "Decoding project debug.keystore.base64 for matching SHA-1..."
+            if ! (tr -d '\r\n' < debug.keystore.base64 | base64 -d > debug.keystore) || [ ! -s debug.keystore ]; then
+              rm -f debug.keystore
+            fi
+          fi
           if [ ! -f debug.keystore ]; then
+            echo "Generating ephemeral CI debug keystore..."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -alias androiddebugkey \
@@ -46,8 +72,8 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Build Debug APK & AAB
+        run: ./gradlew :app:assembleDebug :app:bundleDebug --no-daemon
 
       - name: Check for Release Keystore Secrets
         id: check_keystore
@@ -70,28 +96,60 @@ jobs:
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
-          echo "$KEYSTORE_BASE64" | base64 -d > "$KEYSTORE_PATH"
+          echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
           ./gradlew :app:bundleRelease :app:assembleRelease --no-daemon
+
+      - name: Collect build outputs with clean filenames
+        run: |
+          mkdir -p dist
+          if [ -f app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp app/build/outputs/apk/debug/app-debug.apk dist/IndiaTenderHub-debug.apk
+          fi
+          if [ -f app/build/outputs/bundle/debug/app-debug.aab ]; then
+            cp app/build/outputs/bundle/debug/app-debug.aab dist/IndiaTenderHub-debug.aab
+          fi
+          if [ -f app/build/outputs/apk/release/app-release.apk ]; then
+            cp app/build/outputs/apk/release/app-release.apk dist/IndiaTenderHub-release.apk
+          fi
+          if [ -f app/build/outputs/bundle/release/app-release.aab ]; then
+            cp app/build/outputs/bundle/release/app-release.aab dist/IndiaTenderHub-release.aab
+          fi
+          ls -lh dist/
+
+      - name: Determine release tag
+        id: release_tag
+        env:
+          INPUT_TAG: ${{ github.event.inputs.release_tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "$INPUT_TAG" ]; then
+            echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.ref_type }}" = "tag" ]; then
+            echo "tag=${{ github.ref_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=latest" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Upload APK & AAB Artifacts
         uses: actions/upload-artifact@v4
         with:
           name: india-tender-hub-builds
-          path: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
-          if-no-files-found: warn
+          path: dist/*
+          if-no-files-found: error
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.release_tag || 'latest' }}
-          name: "India Tender Hub (${{ github.event.inputs.release_tag || 'latest' }})"
+          tag_name: ${{ steps.release_tag.outputs.tag }}
+          target_commitish: ${{ github.sha }}
+          name: "India Tender Hub (${{ steps.release_tag.outputs.tag }})"
+          make_latest: "true"
           draft: false
           prerelease: false
           fail_on_unmatched_files: false
-          files: |
-            app/build/outputs/apk/debug/*.apk
-            app/build/outputs/apk/release/*.apk
-            app/build/outputs/bundle/release/*.aab
+          body: |
+            Direct downloads for **India Tender Hub** (Android):
+            - `IndiaTenderHub-debug.apk` — direct install on Android phones
+            - `IndiaTenderHub-debug.aab` — Android App Bundle
+            - `IndiaTenderHub-release.apk` / `IndiaTenderHub-release.aab` — signed release builds (included when upload keystore secrets are configured)
+          files: dist/*
+
