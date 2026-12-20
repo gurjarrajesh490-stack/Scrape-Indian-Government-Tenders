@@ -5,6 +5,14 @@ on:
     # Runs every 4 hours UTC
     - cron: "0 */4 * * *"
   workflow_dispatch:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "scraper.py"
+      - "requirements-scraper.txt"
+      - ".github/workflows/scrape.yml"
 
 jobs:
   scrape-and-sync:
