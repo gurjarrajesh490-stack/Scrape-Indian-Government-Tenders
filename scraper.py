@@ -5,13 +5,14 @@ variable (raw JSON string or path to a service account JSON file) and upserts
 normalized tender records into Firestore `tenders/{tender_id}`.
 
 Optional environment variables:
-  - FIRESTORE_DATABASE_ID: Named Firestore database ID (Enterprise edition).
+  - FIRESTORE_DATABASE_ID: Named Firestore database ID (leave empty for "(default)").
   - REQUEST_DELAY_SECONDS: Polite delay between portal requests (default: 2.5).
   - DRY_RUN: Set to "1" to parse and print tenders without writing to Firestore.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -19,10 +20,11 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
+from urllib.parse import urljoin
 
+import firebase_admin
 import requests
 from bs4 import BeautifulSoup
-import firebase_admin
 from firebase_admin import credentials, firestore
 
 logging.basicConfig(
@@ -34,11 +36,16 @@ logger = logging.getLogger("india-tender-scraper")
 DEFAULT_DATABASE_ID = ""
 COLLECTION_NAME = "tenders"
 REQUEST_DELAY_SECONDS = float(os.getenv("REQUEST_DELAY_SECONDS", "2.5"))
-HEADERS = {
+
+BROWSER_HEADERS = {
     "User-Agent": (
-        "IndiaTenderHubBot/1.0 (+https://github.com/example/india-tender-hub; "
-        "respectful public tender aggregator)"
-    )
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) "
+        "Chrome/124.0.0.0 Safari/537.36"
+    ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-IN,en-US;q=0.9,en;q=0.8",
+    "Connection": "keep-alive",
 }
 
 KNOWN_CITIES = [
@@ -50,78 +57,130 @@ KNOWN_CITIES = [
     ("kota", "rajasthan"),
     ("bikaner", "rajasthan"),
     ("ajmer", "rajasthan"),
-    ("delhi", "delhi"),
+    ("bharatpur", "rajasthan"),
+    ("sikar", "rajasthan"),
     ("new delhi", "delhi"),
+    ("delhi", "delhi"),
     ("noida", "uttar pradesh"),
     ("lucknow", "uttar pradesh"),
     ("kanpur", "uttar pradesh"),
+    ("varanasi", "uttar pradesh"),
     ("mumbai", "maharashtra"),
     ("pune", "maharashtra"),
     ("nagpur", "maharashtra"),
     ("bengaluru", "karnataka"),
+    ("bangalore", "karnataka"),
     ("hyderabad", "telangana"),
     ("chennai", "tamil nadu"),
     ("kolkata", "west bengal"),
     ("ahmedabad", "gujarat"),
+    ("surat", "gujarat"),
     ("patna", "bihar"),
     ("bhopal", "madhya pradesh"),
     ("indore", "madhya pradesh"),
     ("chandigarh", "chandigarh"),
+    ("dehradun", "uttarakhand"),
+    ("guwahati", "assam"),
+    ("bhubaneswar", "odisha"),
+    ("kochi", "kerala"),
+    ("thiruvananthapuram", "kerala"),
+    ("raipur", "chhattisgarh"),
+    ("ranchi", "jharkhand"),
 ]
+
+KNOWN_STATES = [
+    "rajasthan",
+    "uttar pradesh",
+    "maharashtra",
+    "delhi",
+    "gujarat",
+    "karnataka",
+    "telangana",
+    "tamil nadu",
+    "west bengal",
+    "bihar",
+    "madhya pradesh",
+    "haryana",
+    "punjab",
+    "uttarakhand",
+    "assam",
+    "odisha",
+    "kerala",
+    "chhattisgarh",
+    "jharkhand",
+    "himachal pradesh",
+    "jammu and kashmir",
+    "andhra pradesh",
+]
+
+
+def stable_hash_id(prefix: str, text: str) -> str:
+    digest = hashlib.sha1(text.encode("utf-8", errors="ignore")).hexdigest()[:10].upper()
+    return f"{prefix}_{digest}"
 
 
 def sanitize_tender_id(raw_id: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_-]", "_", raw_id.strip())
     cleaned = re.sub(r"_+", "_", cleaned).strip("_")
-    return cleaned[:128] or f"TND_{int(time.time())}"
+    return cleaned[:128] or stable_hash_id("TND", str(time.time()))
 
 
-def infer_city_and_state(text: str, default_city: str = "delhi", default_state: str = "delhi") -> tuple[str, str]:
+def infer_city_and_state(
+    text: str,
+    default_city: str = "india",
+    default_state: str = "central",
+) -> tuple[str, str]:
     lowered = text.lower()
     for city, state in KNOWN_CITIES:
-        if city in lowered:
-            return city, state
+        if re.search(rf"\b{re.escape(city)}\b", lowered):
+            normalized_city = "delhi" if city == "new delhi" else ("bengaluru" if city == "bangalore" else city)
+            return normalized_city, state
+    for state in KNOWN_STATES:
+        if state in lowered:
+            return default_city.lower().strip(), state
     return default_city.lower().strip(), default_state.lower().strip()
 
 
 def infer_category(title: str) -> str:
     lowered = title.lower()
-    if any(k in lowered for k in ("road", "bridge", "building", "drain", "cc ", "pipeline", "water tank", "construction", "civil")):
+    if any(k in lowered for k in ("road", "bridge", "building", "drain", "cc ", "pipeline", "water tank", "construction", "civil", "repair", "renovation", "painting")):
         return "Construction"
-    if any(k in lowered for k in ("waste", "recycl", "compost", "bio-cng", "e-waste", "sanitation")):
+    if any(k in lowered for k in ("waste", "recycl", "compost", "bio-cng", "e-waste", "sanitation", "garbage", "housekeeping")):
         return "Recycling"
-    if any(k in lowered for k in ("bus", "fleet", "vehicle", "transport", "tipper", "compactor", "truck", "hire")):
+    if any(k in lowered for k in ("bus", "fleet", "vehicle", "transport", "tipper", "compactor", "truck", "hire", "taxi", "ambulance")):
         return "Transport"
-    if any(k in lowered for k in ("software", "server", "cyber", "cctv", "it ", "computer", "portal", "biometric", "anpr")):
+    if any(k in lowered for k in ("software", "server", "cyber", "cctv", "it ", "computer", "portal", "biometric", "anpr", "network", "ups")):
         return "IT"
     return "Supply"
 
 
-def parse_inr_amount(raw: str) -> float:
-    cleaned = raw.lower().replace(",", "").replace("₹", "").replace("rs.", "").replace("rs", "").strip()
-    match = re.search(r"(\d+(?:\.\d+)?)", cleaned)
-    if not match:
-        return 0.0
-    value = float(match.group(1))
-    if "cr" in cleaned or "crore" in cleaned:
-        return round(value * 10_000_000.0, 2)
-    if "lac" in cleaned or "lakh" in cleaned or re.search(r"\bl\b", cleaned):
-        return round(value * 100_000.0, 2)
-    return round(value, 2)
-
-
 def normalize_date(raw: str) -> str:
-    raw = raw.strip()
-    for fmt in ("%Y-%m-%d", "%d-%b-%Y", "%d-%m-%Y", "%d/%m/%Y", "%d %b %Y"):
-        try:
-            return datetime.strptime(raw, fmt).strftime("%Y-%m-%d")
-        except ValueError:
-            continue
+    cleaned = re.sub(r"\s+", " ", raw.strip())
+    # Match common Indian portal date formats inside a longer string (e.g., "24-Dec-2026 05:00 PM")
+    patterns = [
+        (r"(\d{4}-\d{2}-\d{2})", "%Y-%m-%d"),
+        (r"(\d{1,2}-[A-Za-z]{3}-\d{4})", "%d-%b-%Y"),
+        (r"(\d{1,2}-[A-Za-z]{3}-\d{2})", "%d-%b-%y"),
+        (r"(\d{1,2}-\d{2}-\d{4})", "%d-%m-%Y"),
+        (r"(\d{1,2}/\d{2}/\d{4})", "%d/%m/%Y"),
+        (r"(\d{1,2}\s+[A-Za-z]{3}\s+\d{4})", "%d %b %Y"),
+    ]
+    for pattern, fmt in patterns:
+        match = re.search(pattern, cleaned)
+        if match:
+            try:
+                return datetime.strptime(match.group(1), fmt).strftime("%Y-%m-%d")
+            except ValueError:
+                continue
     return (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%d")
 
 
 def normalize_record(record: Dict[str, Any]) -> Dict[str, Any]:
-    tender_id = sanitize_tender_id(str(record.get("tender_id", "")))
+    raw_id = str(record.get("tender_id", "")).strip()
+    if not raw_id:
+        raw_id = stable_hash_id("CPPP", str(record.get("title", "")))
+    tender_id = sanitize_tender_id(raw_id)
+
     city = str(record.get("city", "")).strip().lower()
     state = str(record.get("state", "")).strip().lower()
     if not city or not state:
@@ -147,92 +206,133 @@ def normalize_record(record: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def fetch_cppp_latest_tenders() -> List[Dict[str, Any]]:
-    """Attempts to fetch public active tender listings from CPPP (etenders.gov.in)."""
-    url = "https://etenders.gov.in/eprocure/app?page=FrontEndLatestActiveTenders&service=page"
+def parse_nic_table_rows(
+    html: str,
+    base_url: str,
+    source_portal: str,
+    id_prefix: str,
+    default_city: str = "delhi",
+    default_state: str = "central",
+    max_items: int = 35,
+) -> List[Dict[str, Any]]:
+    soup = BeautifulSoup(html, "html.parser")
+    tables = soup.find_all("table")
+    logger.info("[%s] Found %d HTML tables (body len=%d).", source_portal, len(tables), len(html))
+
+    # Candidate selectors used across CPPP / NIC GePNIC portals
+    candidate_rows = soup.select("table#table tr, table.list_table tr, table#activeTenders tr, table.table tr")
+    if not candidate_rows:
+        # Fallback: pick the largest table on the page
+        best_table = max(tables, key=lambda t: len(t.find_all("tr")), default=None)
+        if best_table:
+            candidate_rows = best_table.find_all("tr")
+
     results: List[Dict[str, Any]] = []
-    try:
-        logger.info("Fetching public tenders from CPPP: %s", url)
-        resp = requests.get(url, headers=HEADERS, timeout=20)
-        resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-        rows = soup.select("table.list_table tr")
-        for row in rows[1:25]:
-            cells = [c.get_text(" ", strip=True) for c in row.find_all("td")]
-            if len(cells) < 5:
-                continue
-            title_cell = cells[0]
-            ref_id = cells[1] if len(cells) > 1 else ""
-            closing_raw = cells[2] if len(cells) > 2 else ""
-            department = cells[4] if len(cells) > 4 else "Central / State Dept"
-            link_tag = row.find("a", href=True)
-            pdf_url = (
-                f"https://etenders.gov.in{link_tag['href']}"
-                if link_tag and link_tag["href"].startswith("/")
-                else "https://etenders.gov.in/eprocure/app"
-            )
-            city, state = infer_city_and_state(f"{title_cell} {department}")
-            results.append(
-                {
-                    "tender_id": ref_id or f"CPPP_{abs(hash(title_cell)) % 10_000_000}",
-                    "title": title_cell,
-                    "department": department,
-                    "source_portal": "CPPP",
-                    "city": city,
-                    "state": state,
-                    "estimated_value": 0.0,
-                    "emd_amount": 0.0,
-                    "closing_date": closing_raw,
-                    "pdf_url": pdf_url,
-                }
-            )
-        logger.info("Parsed %d tenders from CPPP.", len(results))
-    except Exception as exc:
-        logger.warning("CPPP live fetch skipped (%s).", exc)
+    seen_ids: set[str] = set()
+
+    for row in candidate_rows:
+        cells = row.find_all("td")
+        if len(cells) < 4:
+            continue
+        texts = [re.sub(r"\s+", " ", c.get_text(" ", strip=True)) for c in cells]
+        joined = " ".join(texts).lower()
+
+        # Skip header / footer / navigation rows
+        if "s.no" in joined or "tender title" in joined or "bid submission" in joined or "e-published date" in joined:
+            continue
+
+        # Identify the title cell (longest descriptive cell or cell with a tender link)
+        link_tag = row.find("a", href=True)
+        link_text = re.sub(r"\s+", " ", link_tag.get_text(" ", strip=True)) if link_tag else ""
+        title_cell = max(texts, key=len) if texts else ""
+        if len(link_text) >= 15:
+            title_cell = link_text
+        if len(title_cell) < 12:
+            continue
+
+        # Extract closing date (prefer a cell matching a date after the title)
+        date_cells = [t for t in texts if re.search(r"\d{1,2}[-/ ](?:[A-Za-z]{3}|\d{2})[-/ ]\d{2,4}", t)]
+        closing_raw = date_cells[1] if len(date_cells) >= 2 else (date_cells[0] if date_cells else "")
+
+        # Extract reference/tender ID if present in brackets or separate short cell
+        ref_id = ""
+        bracket_match = re.search(r"\[([A-Za-z0-9/_-]{5,60})\]", title_cell)
+        if bracket_match:
+            ref_id = bracket_match.group(1)
+        else:
+            for t in texts:
+                if t != title_cell and t not in date_cells and 5 <= len(t) <= 45 and re.search(r"\d", t):
+                    ref_id = t
+                    break
+        tender_id = sanitize_tender_id(ref_id) if ref_id else stable_hash_id(id_prefix, title_cell)
+        if tender_id in seen_ids:
+            continue
+        seen_ids.add(tender_id)
+
+        # Department / Organisation is usually the last non-date descriptive cell
+        dept_candidates = [
+            t for t in texts
+            if t != title_cell and t not in date_cells and len(t) >= 4 and not t.isdigit() and t != ref_id
+        ]
+        department = dept_candidates[-1] if dept_candidates else "Government Department"
+
+        pdf_url = urljoin(base_url, link_tag["href"]) if link_tag else base_url
+        city, state = infer_city_and_state(
+            f"{title_cell} {department}",
+            default_city=default_city,
+            default_state=default_state,
+        )
+
+        results.append(
+            {
+                "tender_id": tender_id,
+                "title": title_cell,
+                "department": department,
+                "source_portal": source_portal,
+                "city": city,
+                "state": state,
+                "estimated_value": 0.0,
+                "emd_amount": 0.0,
+                "closing_date": closing_raw,
+                "pdf_url": pdf_url,
+            }
+        )
+        if len(results) >= max_items:
+            break
+
     return results
 
 
-def fetch_eproc_rajasthan_tenders() -> List[Dict[str, Any]]:
-    """Attempts to fetch public active tender listings from eProc Rajasthan."""
-    url = "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page"
-    results: List[Dict[str, Any]] = []
+def fetch_portal(
+    session: requests.Session,
+    url: str,
+    source_portal: str,
+    id_prefix: str,
+    default_city: str = "delhi",
+    default_state: str = "central",
+    timeout: int = 18,
+) -> List[Dict[str, Any]]:
     try:
-        logger.info("Fetching public tenders from eProc Rajasthan: %s", url)
-        resp = requests.get(url, headers=HEADERS, timeout=20)
+        logger.info("Fetching %s: %s", source_portal, url)
+        resp = session.get(url, headers=BROWSER_HEADERS, timeout=timeout)
+        logger.info("[%s] HTTP %s (%d bytes)", source_portal, resp.status_code, len(resp.text))
         resp.raise_for_status()
-        soup = BeautifulSoup(resp.text, "html.parser")
-        rows = soup.select("table.list_table tr")
-        for row in rows[1:25]:
-            cells = [c.get_text(" ", strip=True) for c in row.find_all("td")]
-            if len(cells) < 5:
-                continue
-            title_cell = cells[0]
-            ref_id = cells[1] if len(cells) > 1 else ""
-            closing_raw = cells[2] if len(cells) > 2 else ""
-            department = cells[4] if len(cells) > 4 else "Rajasthan Govt Dept"
-            city, _ = infer_city_and_state(
-                f"{title_cell} {department}",
-                default_city="jaipur",
-                default_state="rajasthan",
-            )
-            results.append(
-                {
-                    "tender_id": ref_id or f"RJ_{abs(hash(title_cell)) % 10_000_000}",
-                    "title": title_cell,
-                    "department": department,
-                    "source_portal": "eProc Rajasthan",
-                    "city": city,
-                    "state": "rajasthan",
-                    "estimated_value": 0.0,
-                    "emd_amount": 0.0,
-                    "closing_date": closing_raw,
-                    "pdf_url": "https://eproc.rajasthan.gov.in/nicgep/app",
-                }
-            )
-        logger.info("Parsed %d tenders from eProc Rajasthan.", len(results))
+        parsed = parse_nic_table_rows(
+            html=resp.text,
+            base_url=url,
+            source_portal=source_portal,
+            id_prefix=id_prefix,
+            default_city=default_city,
+            default_state=default_state,
+        )
+        logger.info("[%s] Parsed %d tenders.", source_portal, len(parsed))
+        if not parsed:
+            snippet = re.sub(r"\s+", " ", resp.text[:300])
+            logger.info("[%s] HTML preview: %s", source_portal, snippet)
+        return parsed
     except Exception as exc:
-        logger.warning("eProc Rajasthan live fetch skipped (%s).", exc)
-    return results
+        logger.warning("[%s] Fetch skipped: %s", source_portal, exc)
+        return []
 
 
 def init_firestore_client():
@@ -256,6 +356,7 @@ def init_firestore_client():
     if database_id:
         logger.info("Connecting to named Firestore database: %s", database_id)
         return firestore.client(database_id=database_id)
+    logger.info("Connecting to Firestore (default) database.")
     return firestore.client()
 
 
@@ -264,10 +365,14 @@ def upsert_tenders(db, tenders: List[Dict[str, Any]]) -> int:
         logger.info("No tenders to upsert.")
         return 0
 
+    deduped: Dict[str, Dict[str, Any]] = {}
+    for raw in tenders:
+        doc_data = normalize_record(raw)
+        deduped[doc_data["tender_id"]] = doc_data
+
     written = 0
     batch = db.batch()
-    for index, raw in enumerate(tenders, start=1):
-        doc_data = normalize_record(raw)
+    for index, doc_data in enumerate(deduped.values(), start=1):
         doc_ref = db.collection(COLLECTION_NAME).document(doc_data["tender_id"])
         batch.set(doc_ref, doc_data, merge=True)
         written += 1
@@ -284,15 +389,51 @@ def upsert_tenders(db, tenders: List[Dict[str, Any]]) -> int:
 
 
 def main() -> None:
+    session = requests.Session()
     collected: List[Dict[str, Any]] = []
 
-    collected.extend(fetch_cppp_latest_tenders())
-    time.sleep(REQUEST_DELAY_SECONDS)
+    sources = [
+        {
+            "url": "https://eprocure.gov.in/cppp/latestactivetendersnew/cpppdata",
+            "source_portal": "CPPP",
+            "id_prefix": "CPPP",
+            "default_city": "delhi",
+            "default_state": "central",
+            "timeout": 20,
+        },
+        {
+            "url": "https://eprocure.gov.in/cppp/latestactivetendersnew/mmpdata",
+            "source_portal": "CPPP State",
+            "id_prefix": "CPPPS",
+            "default_city": "india",
+            "default_state": "state",
+            "timeout": 20,
+        },
+        {
+            "url": "https://etenders.gov.in/eprocure/app?page=FrontEndLatestActiveTenders&service=page",
+            "source_portal": "CPPP eProc",
+            "id_prefix": "ETND",
+            "default_city": "delhi",
+            "default_state": "central",
+            "timeout": 18,
+        },
+        {
+            "url": "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page",
+            "source_portal": "eProc Rajasthan",
+            "id_prefix": "RJ",
+            "default_city": "jaipur",
+            "default_state": "rajasthan",
+            "timeout": 12,
+        },
+    ]
 
-    collected.extend(fetch_eproc_rajasthan_tenders())
+    for idx, src in enumerate(sources):
+        if idx > 0:
+            time.sleep(REQUEST_DELAY_SECONDS)
+        collected.extend(fetch_portal(session, **src))
 
     if os.getenv("DRY_RUN") == "1":
-        logger.info("DRY_RUN enabled. Parsed %d tenders.", len(collected))
+        logger.info("DRY_RUN enabled. Total parsed: %d tenders.", len(collected))
         for item in collected[:5]:
             logger.info("Sample normalized: %s", {k: v for k, v in normalize_record(item).items() if k != "updated_at"})
         return
