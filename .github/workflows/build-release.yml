@@ -129,9 +129,10 @@ jobs:
             --no-daemon --no-configuration-cache \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             2>&1 | tee build_debug.log || {
-              echo "================ ERROR SUMMARY ================"
-              grep -n -B2 -A12 -E "FAILURE:|What went wrong:|e: file://|ERROR:|Could not |Exception:" build_debug.log | tail -n 80 || true
-              echo "==============================================="
+              echo "=== ROOT CAUSE ==="
+              grep -n -E "e: file://|ERROR:|What went wrong:|Caused by:|Could not |not found|does not exist|FAILED|Unsupported" build_debug.log \
+                | grep -v -E "Run with --|help.gradle.org|Build Scan" | tail -n 16 || tail -n 16 build_debug.log
+              echo "=== END ROOT CAUSE ==="
               exit 1
             }
 
@@ -162,9 +163,10 @@ jobs:
             --no-daemon --no-configuration-cache \
             -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
             2>&1 | tee build_release.log || {
-              echo "================ RELEASE ERROR SUMMARY ================"
-              grep -n -B2 -A12 -E "FAILURE:|What went wrong:|e: file://|ERROR:|Could not |Exception:" build_release.log | tail -n 80 || true
-              echo "======================================================="
+              echo "=== RELEASE ROOT CAUSE ==="
+              grep -n -E "e: file://|ERROR:|What went wrong:|Caused by:|Could not |not found|does not exist|FAILED|Unsupported" build_release.log \
+                | grep -v -E "Run with --|help.gradle.org|Build Scan" | tail -n 16 || tail -n 16 build_release.log
+              echo "=== END ROOT CAUSE ==="
               exit 1
             }
 

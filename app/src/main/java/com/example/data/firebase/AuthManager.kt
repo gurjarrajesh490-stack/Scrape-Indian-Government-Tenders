@@ -160,3 +160,82 @@ fun signOutUser(
         }
     }
 }
+
+/** Signs in with Email & Password using Firebase Auth (requires Email/Password enabled in Firebase Console). */
+fun signInWithEmailPassword(
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onSuccess: () -> Unit,
+    onError: (String) -> Unit
+) {
+    scope.launch {
+        try {
+            Firebase.auth.signInWithEmailAndPassword(email.trim(), password).await()
+            onSuccess()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Email sign-in failed", e)
+            onError(mapEmailAuthError(e))
+        }
+    }
+}
+
+/** Creates an account with Email & Password and sends a Firebase verification email link. */
+fun registerWithEmailVerification(
+    email: String,
+    password: String,
+    scope: CoroutineScope,
+    onSuccess: (String) -> Unit,
+    onError: (String) -> Unit
+) {
+    scope.launch {
+        try {
+            val result = Firebase.auth.createUserWithEmailAndPassword(email.trim(), password).await()
+            result.user?.sendEmailVerification()?.await()
+            onSuccess("Verification link sent to ${email.trim()}. Check your inbox/spam folder.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Account creation failed", e)
+            onError(mapEmailAuthError(e))
+        }
+    }
+}
+
+/** Sends a Firebase password reset / setup email link (real backend email via Firebase Auth). */
+fun sendPasswordResetEmailLink(
+    email: String,
+    scope: CoroutineScope,
+    onSuccess: (String) -> Unit,
+    onError: (String) -> Unit
+) {
+    scope.launch {
+        try {
+            Firebase.auth.sendPasswordResetEmail(email.trim()).await()
+            onSuccess("Reset/set password link sent to ${email.trim()}. Check your inbox/spam folder.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AUTH_TAG, "Password reset email failed", e)
+            onError(mapEmailAuthError(e))
+        }
+    }
+}
+
+private fun mapEmailAuthError(e: Exception): String {
+    val msg = e.localizedMessage ?: e.message ?: "Authentication failed."
+    return when {
+        msg.contains("CONFIGURATION_NOT_FOUND", ignoreCase = true) ||
+            msg.contains("OPERATION_NOT_ALLOWED", ignoreCase = true) ||
+            msg.contains("disabled", ignoreCase = true) ->
+            "Email/Password login is not enabled yet in Firebase Console. Enable it in Authentication → Sign-in method, or use Continue with Google."
+        msg.contains("INVALID_LOGIN_CREDENTIALS", ignoreCase = true) ||
+            msg.contains("wrong-password", ignoreCase = true) ->
+            "Invalid Login ID or password. Use Generate / Forgot password to reset."
+        msg.contains("already in use", ignoreCase = true) ->
+            "This email is already registered. Use Forgot password or sign in directly."
+        else -> msg
+    }
+}
