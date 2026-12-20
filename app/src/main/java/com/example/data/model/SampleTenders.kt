@@ -205,6 +205,51 @@ object SampleTenders {
             closingDate = datePlusDays(18),
             pdfUrl = "https://etenders.gov.in/eprocure/app",
             updatedAt = timestampMinusHours(20)
+        ),
+        Tender(
+            docId = "RJ-PWD-2026-KTP-088",
+            tenderId = "RJ-PWD-2026-KTP-088",
+            title = "Repair of Rural Approach Culverts & Road Shoulder Patchwork in Kotputli Block",
+            department = "PWD Rajasthan",
+            sourcePortal = "eProc Rajasthan",
+            city = "kotputli",
+            state = "rajasthan",
+            category = "Construction",
+            estimatedValue = 850_000.0, // ₹8.50 L
+            emdAmount = 17_000.0, // ₹17,000
+            closingDate = datePlusDays(3),
+            pdfUrl = "https://eproc.rajasthan.gov.in/nicgep/app",
+            updatedAt = timestampMinusHours(2)
+        ),
+        Tender(
+            docId = "GEM-2026-B-5812031",
+            tenderId = "GEM-2026-B-5812031",
+            title = "Supply of Office Computers, Laser Printers & UPS Units for District Collectorate, Jaipur",
+            department = "District Admin Jaipur / GeM",
+            sourcePortal = "GeM",
+            city = "jaipur",
+            state = "rajasthan",
+            category = "IT",
+            estimatedValue = 2_240_000.0, // ₹22.40 L
+            emdAmount = 44_800.0, // ₹44,800
+            closingDate = datePlusDays(5),
+            pdfUrl = "https://bidplus.gem.gov.in/all-bids",
+            updatedAt = timestampMinusHours(4)
+        ),
+        Tender(
+            docId = "CPPP-DL-2026-SDMC-114",
+            tenderId = "CPPP-DL-2026-SDMC-114",
+            title = "Horticulture Maintenance, Drip Irrigation & Solar Pathway Lights for Public Parks, South Delhi",
+            department = "MCD Delhi",
+            sourcePortal = "CPPP",
+            city = "delhi",
+            state = "delhi",
+            category = "Supply",
+            estimatedValue = 4_450_000.0, // ₹44.50 L
+            emdAmount = 89_000.0, // ₹89,000
+            closingDate = datePlusDays(7),
+            pdfUrl = "https://etenders.gov.in/eprocure/app",
+            updatedAt = timestampMinusHours(6)
         )
     )
 }

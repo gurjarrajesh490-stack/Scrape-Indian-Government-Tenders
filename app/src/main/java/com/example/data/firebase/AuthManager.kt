@@ -3,7 +3,10 @@ package com.example.data.firebase
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
+import java.security.MessageDigest
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -125,13 +128,43 @@ fun launchGoogleSignIn(
                 onAuthError("Unexpected credential type returned.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
-            onAuthCancelled()
+            val rawMsg = e.message.orEmpty()
+            Log.w(AUTH_TAG, "Google Sign-In cancelled/rejected: $rawMsg", e)
+            val looksLikeConfigError = rawMsg.contains("28444", ignoreCase = true) ||
+                rawMsg.contains("developer console", ignoreCase = true) ||
+                rawMsg.contains("reauth", ignoreCase = true) ||
+                rawMsg.contains("16:", ignoreCase = true) ||
+                rawMsg.contains("10:", ignoreCase = true) ||
+                rawMsg.contains("not set up", ignoreCase = true) ||
+                rawMsg.contains("error", ignoreCase = true) ||
+                rawMsg.contains("failed", ignoreCase = true)
+            if (looksLikeConfigError) {
+                val sha1 = getAppSigningSha1(context) ?: "unavailable"
+                onAuthError(
+                    "Google Sign-In blocked by SHA-1 or Firebase config.\n" +
+                        "Check: Firebase Console → Auth → Google = Enabled, and add this APK SHA-1:\n$sha1\n($rawMsg)"
+                )
+            } else if (rawMsg.isNotBlank() && !rawMsg.contains("by the user", ignoreCase = true)) {
+                val sha1 = getAppSigningSha1(context) ?: "unavailable"
+                onAuthError("Google Sign-In cancelled: $rawMsg\nAPK SHA-1: $sha1")
+            } else {
+                onAuthCancelled()
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: "Sign in failed. Please try again.")
+            val rawMsg = e.localizedMessage ?: e.message ?: "Sign in failed. Please try again."
+            val sha1Hint = if (rawMsg.contains("28444", ignoreCase = true) ||
+                rawMsg.contains("developer", ignoreCase = true) ||
+                rawMsg.contains("reauth", ignoreCase = true) ||
+                rawMsg.contains("10:", ignoreCase = true)
+            ) {
+                "\nAPK SHA-1: ${getAppSigningSha1(context) ?: "unavailable"}"
+            } else {
+                ""
+            }
+            onAuthError("$rawMsg$sha1Hint")
         }
     }
 }
@@ -251,4 +284,29 @@ private fun resolveWebClientId(context: Context): String? {
     } catch (_: Exception) {
         null
     }
+}
+
+/** Returns colon-separated uppercase SHA-1 of the currently installed APK signing certificate. */
+@Suppress("DEPRECATION")
+private fun getAppSigningSha1(context: Context): String? = try {
+    val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_SIGNING_CERTIFICATES
+        )
+    } else {
+        context.packageManager.getPackageInfo(
+            context.packageName,
+            PackageManager.GET_SIGNATURES
+        )
+    }
+    val certBytes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        pkgInfo.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+    } else {
+        pkgInfo.signatures?.firstOrNull()?.toByteArray()
+    } ?: return null
+    val digest = MessageDigest.getInstance("SHA-1").digest(certBytes)
+    digest.joinToString(":") { "%02X".format(it) }
+} catch (_: Exception) {
+    null
 }

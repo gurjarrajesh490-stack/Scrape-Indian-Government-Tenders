@@ -141,6 +141,7 @@ private fun IndiaTenderHubApp() {
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable { mutableStateOf(HubTab.EXPLORE) }
+    var guestBrowseEnabled by rememberSaveable { mutableStateOf(false) }
     var isCheckingAuth by remember { mutableStateOf(auth.currentUser == null) }
 
     // Silent startup Credential Manager auto sign-in for returning users
@@ -197,9 +198,16 @@ private fun IndiaTenderHubApp() {
         return
     }
 
-    if (currentUser == null) {
+    if (currentUser == null && !guestBrowseEnabled) {
         LoginScreen(
-            onLoginSuccess = { activeTab = HubTab.EXPLORE }
+            onLoginSuccess = {
+                guestBrowseEnabled = false
+                activeTab = HubTab.EXPLORE
+            },
+            onContinueAsGuest = {
+                guestBrowseEnabled = true
+                activeTab = HubTab.EXPLORE
+            }
         )
         return
     }
@@ -290,8 +298,14 @@ private fun IndiaTenderHubApp() {
                             onClearAll = viewModel::clearSearchAndFilters,
                             onRefresh = viewModel::refreshTenders,
                             onToggleSave = viewModel::toggleBookmark,
-                            isSignedIn = true,
-                            onGoogleAccountClick = { activeTab = HubTab.SAVED }
+                            isSignedIn = currentUser != null,
+                            onGoogleAccountClick = {
+                                if (currentUser != null) {
+                                    activeTab = HubTab.SAVED
+                                } else {
+                                    guestBrowseEnabled = false
+                                }
+                            }
                         )
 
                         HubTab.SAVED -> SavedScreen(

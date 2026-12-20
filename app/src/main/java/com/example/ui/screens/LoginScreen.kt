@@ -112,6 +112,7 @@ private val RequiredRed = Color(0xFFDC2626)
 @Composable
 fun LoginScreen(
     onLoginSuccess: () -> Unit,
+    onContinueAsGuest: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -628,6 +629,24 @@ fun LoginScreen(
                                 fontWeight = FontWeight.Bold
                             )
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    // Subtle guest option so users are never locked out of public tenders
+                    androidx.compose.material3.TextButton(
+                        onClick = onContinueAsGuest,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("continue_as_guest_button")
+                    ) {
+                        Text(
+                            text = "Skip for now & browse tenders",
+                            color = PortalTealText,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     }
                 }
             }
