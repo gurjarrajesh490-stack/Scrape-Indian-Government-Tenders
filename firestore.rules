@@ -1,0 +1,108 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidSavedTender(data, userId, tenderId) {
+      return data.userId is string &&
+             data.userId == userId &&
+             data.userId == request.auth.uid &&
+             data.tenderId is string &&
+             data.tenderId == tenderId &&
+             data.tenderId.size() >= 1 &&
+             data.tenderId.size() <= 128 &&
+             data.title is string &&
+             data.title.size() >= 1 &&
+             data.title.size() <= 400 &&
+             data.department is string &&
+             data.department.size() <= 200 &&
+             data.sourcePortal is string &&
+             data.sourcePortal.size() <= 100 &&
+             data.city is string &&
+             data.city.size() <= 100 &&
+             data.state is string &&
+             data.state.size() <= 100 &&
+             data.category is string &&
+             data.category.size() <= 100 &&
+             data.estimatedValue is number &&
+             data.estimatedValue >= 0 &&
+             data.emdAmount is number &&
+             data.emdAmount >= 0 &&
+             data.closingDate is string &&
+             data.closingDate.size() >= 8 &&
+             data.closingDate.size() <= 20 &&
+             data.pdfUrl is string &&
+             data.pdfUrl.size() <= 1000 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    // Public read-only government tender catalog.
+    // Writes are strictly disabled for client SDKs; scraper.py uses Firebase Admin SDK.
+    match /tenders/{tenderId} {
+      allow get: if isValidId(tenderId);
+      allow list: if true;
+      allow create, update, delete: if false;
+    }
+
+    // Owner-isolated bookmarked tenders.
+    match /users/{userId}/savedTenders/{tenderId} {
+      allow get: if isOwner(userId) && isValidId(tenderId);
+      allow list: if isOwner(userId);
+
+      allow create: if isOwner(userId) &&
+                       isValidId(tenderId) &&
+                       incoming().keys().hasAll([
+                         'userId', 'tenderId', 'title', 'department', 'sourcePortal',
+                         'city', 'state', 'category', 'estimatedValue', 'emdAmount',
+                         'closingDate', 'pdfUrl', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'tenderId', 'title', 'department', 'sourcePortal',
+                         'city', 'state', 'category', 'estimatedValue', 'emdAmount',
+                         'closingDate', 'pdfUrl', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidSavedTender(incoming(), userId, tenderId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(tenderId) &&
+                       isValidSavedTender(incoming(), userId, tenderId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().tenderId == existing().tenderId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'title', 'department', 'sourcePortal', 'city', 'state',
+                         'category', 'estimatedValue', 'emdAmount', 'closingDate',
+                         'pdfUrl', 'updatedAt'
+                       ]);
+
+      allow delete: if isOwner(userId) && isValidId(tenderId);
+    }
+  }
+}

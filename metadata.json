@@ -1,0 +1,6 @@
+{
+  "name": "India Tender Hub",
+  "description": "Search, filter, bookmark, and track Indian government tenders from GeM, CPPP, and state eProcurement portals with Firebase sync and automated GitHub Actions scraping.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

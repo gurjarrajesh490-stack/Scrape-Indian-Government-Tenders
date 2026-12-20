@@ -1,0 +1,169 @@
+{
+  "entities": {
+    "Tender": {
+      "title": "Tender",
+      "description": "Public Indian government tender record populated by the GitHub Actions scraper via Firebase Admin SDK.",
+      "type": "object",
+      "properties": {
+        "tender_id": {
+          "type": "string",
+          "description": "Unique tender identifier matching the document ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Official title or summary of the government tender."
+        },
+        "department": {
+          "type": "string",
+          "description": "Issuing department or agency (e.g., PWD, Railways, Municipal Corp, GeM)."
+        },
+        "source_portal": {
+          "type": "string",
+          "description": "Source procurement portal (e.g., GeM, CPPP, eProc Rajasthan)."
+        },
+        "city": {
+          "type": "string",
+          "description": "Lowercase city name for case-insensitive search filtering."
+        },
+        "state": {
+          "type": "string",
+          "description": "Lowercase state name for state filtering."
+        },
+        "category": {
+          "type": "string",
+          "description": "Procurement category (Construction, Transport, Recycling, IT, Supply, Energy, Services)."
+        },
+        "estimated_value": {
+          "type": "number",
+          "description": "Estimated contract value in INR."
+        },
+        "emd_amount": {
+          "type": "number",
+          "description": "Earnest Money Deposit amount in INR."
+        },
+        "closing_date": {
+          "type": "string",
+          "description": "Tender closing date in YYYY-MM-DD format."
+        },
+        "pdf_url": {
+          "type": "string",
+          "description": "Official HTTPS link to view or download the tender document PDF."
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the scraper last synced this tender (written via FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "tender_id",
+        "title",
+        "department",
+        "source_portal",
+        "city",
+        "state",
+        "category",
+        "estimated_value",
+        "emd_amount",
+        "closing_date",
+        "pdf_url",
+        "updated_at"
+      ]
+    },
+    "SavedTender": {
+      "title": "SavedTender",
+      "description": "User-bookmarked tender snapshot isolated under users/{userId}/savedTenders/{tenderId}.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated owner Firebase Auth UID."
+        },
+        "tenderId": {
+          "type": "string",
+          "description": "Referenced tender identifier matching the document ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Tender title snapshot."
+        },
+        "department": {
+          "type": "string",
+          "description": "Issuing department snapshot."
+        },
+        "sourcePortal": {
+          "type": "string",
+          "description": "Source portal snapshot."
+        },
+        "city": {
+          "type": "string",
+          "description": "Lowercase city snapshot."
+        },
+        "state": {
+          "type": "string",
+          "description": "Lowercase state snapshot."
+        },
+        "category": {
+          "type": "string",
+          "description": "Tender category snapshot."
+        },
+        "estimatedValue": {
+          "type": "number",
+          "description": "Estimated value in INR."
+        },
+        "emdAmount": {
+          "type": "number",
+          "description": "EMD amount in INR."
+        },
+        "closingDate": {
+          "type": "string",
+          "description": "Closing date in YYYY-MM-DD format."
+        },
+        "pdfUrl": {
+          "type": "string",
+          "description": "Tender PDF link snapshot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "tenderId",
+        "title",
+        "department",
+        "sourcePortal",
+        "city",
+        "state",
+        "category",
+        "estimatedValue",
+        "emdAmount",
+        "closingDate",
+        "pdfUrl",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/tenders/{tenderId}": {
+      "schema": {
+        "$ref": "#/entities/Tender"
+      },
+      "description": "Public read-only catalog of Indian government tenders populated exclusively by Firebase Admin SDK."
+    },
+    "/users/{userId}/savedTenders/{tenderId}": {
+      "schema": {
+        "$ref": "#/entities/SavedTender"
+      },
+      "description": "Owner-isolated bookmarked tenders for signed-in users."
+    }
+  }
+}

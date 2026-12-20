@@ -1,0 +1,351 @@
+package com.example.ui
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.local.GuestBookmarksStore
+import com.example.data.model.ClosingWindow
+import com.example.data.model.SampleTenders
+import com.example.data.model.SavedTender
+import com.example.data.model.SortOption
+import com.example.data.model.Tender
+import com.example.data.model.TenderDataSource
+import com.example.data.model.TenderFilters
+import com.example.data.repository.TenderRepository
+import com.example.util.TenderFormatters
+import com.google.firebase.Timestamp
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+data class TendersUiState(
+    val isLoading: Boolean = true,
+    val dataSource: TenderDataSource = TenderDataSource.FallbackSample,
+    val allTenders: List<Tender> = emptyList(),
+    val filteredTenders: List<Tender> = emptyList(),
+    val savedTenders: List<Tender> = emptyList(),
+    val savedIds: Set<String> = emptySet(),
+    val guestSavedCount: Int = 0,
+    val filters: TenderFilters = TenderFilters(),
+    val availableStates: List<String> = listOf(TenderFilters.ALL_OPTION),
+    val availablePortals: List<String> = listOf(TenderFilters.ALL_OPTION),
+    val availableCategories: List<String> = listOf(TenderFilters.ALL_OPTION),
+    val totalActiveCount: Int = 0,
+    val matchingCount: Int = 0,
+    val closingSoonCount: Int = 0,
+    val errorBanner: String? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class TenderViewModel(
+    private val repository: TenderRepository,
+    private val guestBookmarksStore: GuestBookmarksStore
+) : ViewModel() {
+
+    private val _currentUserId = MutableStateFlow<String?>(null)
+    private val _filters = MutableStateFlow(TenderFilters())
+    private val _refreshTick = MutableStateFlow(0)
+    private val _snackbarMessage = MutableSharedFlow<String>(extraBufferCapacity = 4)
+    val snackbarMessage = _snackbarMessage.asSharedFlow()
+
+    private val _errorBanner = MutableStateFlow<String?>(null)
+    val errorBanner: StateFlow<String?> = _errorBanner.asStateFlow()
+
+    private val sampleFallback = SampleTenders.build()
+
+    fun setAuthenticatedUser(uid: String?) {
+        _currentUserId.value = uid?.takeIf { it.isNotBlank() }
+    }
+
+    private data class CatalogSnapshot(
+        val tenders: List<Tender>,
+        val dataSource: TenderDataSource,
+        val isLoading: Boolean,
+        val errorMessage: String?
+    )
+
+    private val catalogFlow: StateFlow<CatalogSnapshot> = _refreshTick
+        .flatMapLatest {
+            repository.observeTenders()
+                .map { remoteTenders ->
+                    if (remoteTenders.isEmpty()) {
+                        CatalogSnapshot(
+                            tenders = sampleFallback,
+                            dataSource = TenderDataSource.FallbackSample,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    } else {
+                        CatalogSnapshot(
+                            tenders = remoteTenders,
+                            dataSource = TenderDataSource.FirestoreLive,
+                            isLoading = false,
+                            errorMessage = null
+                        )
+                    }
+                }
+                .catch { error ->
+                    val firestoreError = generateSequence(error) { it.cause }
+                        .filterIsInstance<FirebaseFirestoreException>()
+                        .firstOrNull()
+                    if (firestoreError == null && error is CancellationException) throw error
+                    val rootError = firestoreError ?: error
+                    Log.w(TAG, "Unable to stream live tenders; using fallback sample data", rootError)
+                    emit(
+                        CatalogSnapshot(
+                            tenders = sampleFallback,
+                            dataSource = TenderDataSource.FallbackSample,
+                            isLoading = false,
+                            errorMessage = "Live feed unavailable — showing sample tenders."
+                        )
+                    )
+                }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = CatalogSnapshot(
+                tenders = sampleFallback,
+                dataSource = TenderDataSource.FallbackSample,
+                isLoading = true,
+                errorMessage = null
+            )
+        )
+
+    private val cloudBookmarksFlow: StateFlow<List<SavedTender>> = _currentUserId
+        .flatMapLatest { uid ->
+            if (uid.isNullOrBlank()) {
+                flowOf(emptyList())
+            } else {
+                repository.observeSavedTenders(uid)
+                    .catch { error ->
+                        val firestoreError = generateSequence(error) { it.cause }
+                            .filterIsInstance<FirebaseFirestoreException>()
+                            .firstOrNull()
+                        if (firestoreError == null && error is CancellationException) throw error
+                        val rootError = firestoreError ?: error
+                        Log.w(TAG, "Error observing saved tenders", rootError)
+                        _errorBanner.value = rootError.message ?: "Failed to sync saved tenders."
+                        emit(emptyList())
+                    }
+            }
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptyList()
+        )
+
+    private val guestIdsFlow: StateFlow<Set<String>> = guestBookmarksStore.savedTenderIds
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+            initialValue = emptySet()
+        )
+
+    val uiState: StateFlow<TendersUiState> = combine(
+        catalogFlow,
+        cloudBookmarksFlow,
+        guestIdsFlow,
+        _filters,
+        _currentUserId
+    ) { catalog, cloudBookmarks, guestIds, filters, uid ->
+        val tenders = catalog.tenders
+        val isSignedIn = !uid.isNullOrBlank()
+
+        val savedIds = if (isSignedIn) {
+            cloudBookmarks.map { it.tenderId.ifBlank { it.docId } }.toSet()
+        } else {
+            guestIds
+        }
+
+        val savedTenders = if (isSignedIn) {
+            cloudBookmarks.map { it.toTender() }
+                .sortedBy { TenderFormatters.daysUntilClosing(it.closingDate) ?: Int.MAX_VALUE }
+        } else {
+            tenders.filter { guestIds.contains(it.effectiveId) }
+                .sortedBy { TenderFormatters.daysUntilClosing(it.closingDate) ?: Int.MAX_VALUE }
+        }
+
+        val states = buildOptions(tenders.map { TenderFormatters.toTitleCase(it.state) })
+        val portals = buildOptions(tenders.map { it.sourcePortal.trim() })
+        val categories = buildOptions(tenders.map { it.category.trim() })
+
+        val filtered = applyFiltersAndSort(tenders, filters)
+
+        val totalActive = tenders.count {
+            val days = TenderFormatters.daysUntilClosing(it.closingDate)
+            days == null || days >= 0
+        }
+        val closingSoon = filtered.count {
+            val days = TenderFormatters.daysUntilClosing(it.closingDate)
+            days != null && days in 0..3
+        }
+
+        TendersUiState(
+            isLoading = catalog.isLoading,
+            dataSource = catalog.dataSource,
+            allTenders = tenders,
+            filteredTenders = filtered,
+            savedTenders = savedTenders,
+            savedIds = savedIds,
+            guestSavedCount = guestIds.size,
+            filters = filters,
+            availableStates = states,
+            availablePortals = portals,
+            availableCategories = categories,
+            totalActiveCount = totalActive,
+            matchingCount = filtered.size,
+            closingSoonCount = closingSoon,
+            errorBanner = catalog.errorMessage
+        )
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
+        initialValue = TendersUiState(isLoading = true)
+    )
+
+    fun updateSearchQuery(query: String) {
+        _filters.update { it.copy(searchQuery = query) }
+    }
+
+    fun selectQuickCity(city: String) {
+        val current = _filters.value.searchQuery.trim()
+        val next = if (current.equals(city, ignoreCase = true)) "" else city
+        _filters.update { it.copy(searchQuery = next) }
+    }
+
+    fun updateFilters(transform: (TenderFilters) -> TenderFilters) {
+        _filters.update(transform)
+    }
+
+    fun clearSearchAndFilters() {
+        _filters.value = TenderFilters()
+    }
+
+    fun refreshTenders() {
+        _refreshTick.update { it + 1 }
+    }
+
+    fun dismissErrorBanner() {
+        _errorBanner.value = null
+    }
+
+    fun toggleBookmark(tender: Tender) {
+        val uid = _currentUserId.value
+        val tenderId = tender.effectiveId
+        viewModelScope.launch {
+            if (!uid.isNullOrBlank()) {
+                val isCurrentlySaved = cloudBookmarksFlow.value.any {
+                    it.tenderId == tenderId || it.docId == tenderId
+                }
+                val result = if (isCurrentlySaved) {
+                    repository.removeTenderBookmark(tenderId)
+                } else {
+                    repository.saveTenderBookmark(tender)
+                }
+                result.onSuccess {
+                    _snackbarMessage.tryEmit(
+                        if (isCurrentlySaved) "Removed from cloud bookmarks"
+                        else "Saved to your cloud account"
+                    )
+                }.onFailure { err ->
+                    _snackbarMessage.tryEmit(err.message ?: "Failed to update bookmark")
+                }
+            } else {
+                val added = guestBookmarksStore.toggle(tenderId)
+                _snackbarMessage.tryEmit(
+                    if (added) "Saved on this device (sign in to sync)"
+                    else "Removed from saved tenders"
+                )
+            }
+        }
+    }
+
+    fun syncGuestBookmarksToCloud() {
+        val uid = _currentUserId.value ?: return
+        val guestIds = guestIdsFlow.value
+        if (guestIds.isEmpty() || uid.isBlank()) return
+        val tendersToSync = catalogFlow.value.tenders.filter { guestIds.contains(it.effectiveId) }
+        viewModelScope.launch {
+            var synced = 0
+            for (tender in tendersToSync) {
+                val result = repository.saveTenderBookmark(tender)
+                if (result.isSuccess) synced++
+            }
+            if (synced > 0) {
+                guestBookmarksStore.clear()
+                _snackbarMessage.tryEmit("Synced $synced bookmark${if (synced == 1) "" else "s"} to cloud")
+            } else {
+                _snackbarMessage.tryEmit("Could not sync guest bookmarks right now")
+            }
+        }
+    }
+
+    private fun buildOptions(rawValues: List<String>): List<String> =
+        listOf(TenderFilters.ALL_OPTION) + rawValues
+            .filter { it.isNotBlank() }
+            .distinct()
+            .sorted()
+
+    private fun applyFiltersAndSort(tenders: List<Tender>, filters: TenderFilters): List<Tender> {
+        val query = filters.searchQuery.trim().lowercase()
+
+        val filtered = tenders.filter { tender ->
+            val matchesQuery = query.isEmpty() ||
+                tender.city.lowercase().contains(query) ||
+                tender.state.lowercase().contains(query) ||
+                tender.title.lowercase().contains(query) ||
+                tender.effectiveId.lowercase().contains(query) ||
+                tender.department.lowercase().contains(query) ||
+                tender.sourcePortal.lowercase().contains(query) ||
+                tender.category.lowercase().contains(query)
+
+            val matchesState = filters.selectedState == TenderFilters.ALL_OPTION ||
+                tender.state.equals(filters.selectedState, ignoreCase = true)
+
+            val matchesPortal = filters.selectedPortal == TenderFilters.ALL_OPTION ||
+                tender.sourcePortal.equals(filters.selectedPortal, ignoreCase = true)
+
+            val matchesCategory = filters.selectedCategory == TenderFilters.ALL_OPTION ||
+                tender.category.equals(filters.selectedCategory, ignoreCase = true)
+
+            val daysLeft = TenderFormatters.daysUntilClosing(tender.closingDate)
+            val matchesClosingWindow = when (filters.closingWindow) {
+                ClosingWindow.ALL_ACTIVE -> daysLeft == null || daysLeft >= 0
+                ClosingWindow.TODAY -> daysLeft == 0
+                ClosingWindow.NEXT_7_DAYS -> daysLeft != null && daysLeft in 0..7
+            }
+
+            matchesQuery && matchesState && matchesPortal && matchesCategory && matchesClosingWindow
+        }
+
+        return when (filters.sortOption) {
+            SortOption.CLOSING_SOONEST -> filtered.sortedBy {
+                TenderFormatters.daysUntilClosing(it.closingDate)?.let { d -> if (d < 0) Int.MAX_VALUE else d }
+                    ?: Int.MAX_VALUE
+            }
+            SortOption.HIGHEST_VALUE -> filtered.sortedByDescending { it.estimatedValue }
+            SortOption.NEWEST_FIRST -> filtered.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+        }
+    }
+
+    private companion object {
+        const val TAG = "TenderVM"
+        const val STOP_TIMEOUT_MILLIS = 5000L
+    }
+}
