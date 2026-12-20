@@ -105,8 +105,35 @@ jobs:
           echo "Debug keystore fingerprints:"
           keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA1:|SHA256:" || true
 
+      - name: Pre-flight diagnostics
+        run: |
+          echo "=== Root files ==="
+          ls -la
+          echo "=== App files ==="
+          ls -la app/
+          echo "=== google-services.json check ==="
+          if [ -s app/google-services.json ]; then
+            echo "FOUND app/google-services.json"
+          else
+            echo "MISSING app/google-services.json"
+          fi
+          echo "=== Android SDK platforms ==="
+          ls -la "$ANDROID_HOME/platforms" || true
+          echo "=== Java version ==="
+          java -version
+
       - name: Build Debug APK & AAB
-        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug :app:bundleDebug --no-daemon
+        run: |
+          set -o pipefail
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug :app:bundleDebug \
+            --no-daemon --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            2>&1 | tee build_debug.log || {
+              echo "================ ERROR SUMMARY ================"
+              grep -n -B2 -A12 -E "FAILURE:|What went wrong:|e: file://|ERROR:|Could not |Exception:" build_debug.log | tail -n 80 || true
+              echo "==============================================="
+              exit 1
+            }
 
       - name: Check for Release Keystore Secrets
         id: check_keystore
@@ -130,7 +157,16 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
           echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
-          ${{ steps.gradle_cmd.outputs.cmd }} :app:bundleRelease :app:assembleRelease --no-daemon
+          set -o pipefail
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:bundleRelease :app:assembleRelease \
+            --no-daemon --no-configuration-cache \
+            -Dorg.gradle.jvmargs="-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8" \
+            2>&1 | tee build_release.log || {
+              echo "================ RELEASE ERROR SUMMARY ================"
+              grep -n -B2 -A12 -E "FAILURE:|What went wrong:|e: file://|ERROR:|Could not |Exception:" build_release.log | tail -n 80 || true
+              echo "======================================================="
+              exit 1
+            }
 
       - name: Collect build outputs with clean filenames
         run: |

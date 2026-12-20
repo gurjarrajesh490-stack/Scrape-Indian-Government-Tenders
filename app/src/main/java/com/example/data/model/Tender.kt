@@ -100,7 +100,8 @@ data class TenderFilters(
     val selectedPortal: String = ALL_OPTION,
     val selectedCategory: String = ALL_OPTION,
     val closingWindow: ClosingWindow = ClosingWindow.ALL_ACTIVE,
-    val sortOption: SortOption = SortOption.CLOSING_SOONEST
+    val sortOption: SortOption = SortOption.CLOSING_SOONEST,
+    val maxValueInr: Double? = null
 ) {
     val activeFilterCount: Int
         get() = listOf(
@@ -108,11 +109,23 @@ data class TenderFilters(
             selectedPortal != ALL_OPTION,
             selectedCategory != ALL_OPTION,
             closingWindow != ClosingWindow.ALL_ACTIVE,
-            sortOption != SortOption.CLOSING_SOONEST
+            sortOption != SortOption.CLOSING_SOONEST,
+            maxValueInr != null
         ).count { it }
 
     companion object {
         const val ALL_OPTION = "All"
+
+        val budgetPresets: List<Pair<String, Double?>> = listOf(
+            "Any" to null,
+            "≤ ₹10L" to 1_000_000.0,
+            "≤ ₹25L" to 2_500_000.0,
+            "≤ ₹50L" to 5_000_000.0,
+            "≤ ₹1 Cr" to 10_000_000.0,
+            "≤ ₹5 Cr" to 50_000_000.0,
+            "≤ ₹10 Cr" to 100_000_000.0,
+            "≤ ₹50 Cr" to 500_000_000.0
+        )
     }
 }
 

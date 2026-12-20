@@ -191,7 +191,7 @@ fun AutomationScreen(
                     icon = Icons.Rounded.Storage,
                     title = "Named Database Env Var",
                     badge = "FIRESTORE_DATABASE_ID",
-                    description = "Optionally set FIRESTORE_DATABASE_ID to the Database ID shown above so scraper.py writes directly into the same Enterprise Firestore database read by this Android app."
+                    description = "Set FIRESTORE_DATABASE_ID to the Database ID shown above (or leave blank for (default)) so scraper.py writes directly into the same Firestore database read by this Android app."
                 )
             }
         }

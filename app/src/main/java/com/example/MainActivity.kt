@@ -5,15 +5,22 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Code
@@ -56,14 +63,15 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.firebase.attemptAutoSignIn
 import com.example.data.firebase.authStateFlow
-import com.example.data.firebase.launchGoogleSignIn
 import com.example.data.local.GuestBookmarksStore
-import kotlinx.coroutines.launch
 import com.example.data.repository.TenderRepository
 import com.example.ui.TenderViewModel
 import com.example.ui.screens.AutomationScreen
 import com.example.ui.screens.ExploreScreen
+import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.SavedScreen
+import com.example.ui.theme.CrispWhite
+import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.IndiaTenderHubTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
@@ -133,26 +141,67 @@ private fun IndiaTenderHubApp() {
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable { mutableStateOf(HubTab.EXPLORE) }
+    var isCheckingAuth by remember { mutableStateOf(auth.currentUser == null) }
 
-    // Silent startup Credential Manager auto sign-in
+    // Silent startup Credential Manager auto sign-in for returning users
     LaunchedEffect(Unit) {
-        val credentialManager = CredentialManager.create(context)
-        attemptAutoSignIn(
-            context = context,
-            credentialManager = credentialManager,
-            scope = scope
-        )
+        if (auth.currentUser != null) {
+            isCheckingAuth = false
+        } else {
+            val credentialManager = CredentialManager.create(context)
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                scope = scope,
+                onAuthSuccess = { isCheckingAuth = false },
+                onUnauthenticated = { isCheckingAuth = false }
+            )
+        }
     }
 
     // Keep ViewModel synced with auth state so cloud listeners only attach when signed in
     LaunchedEffect(currentUser?.uid) {
         viewModel.setAuthenticatedUser(currentUser?.uid)
+        if (currentUser != null) {
+            isCheckingAuth = false
+        }
     }
 
     LaunchedEffect(viewModel) {
         viewModel.snackbarMessage.collect { message ->
             snackbarHostState.showSnackbar(message)
         }
+    }
+
+    if (isCheckingAuth && currentUser == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(DeepNavy),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(
+                    color = CrispWhite,
+                    strokeWidth = 3.dp,
+                    modifier = Modifier.size(34.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = CrispWhite
+                )
+            }
+        }
+        return
+    }
+
+    if (currentUser == null) {
+        LoginScreen(
+            onLoginSuccess = { activeTab = HubTab.EXPLORE }
+        )
+        return
     }
 
     if (activeTab != HubTab.EXPLORE) {
@@ -236,34 +285,13 @@ private fun IndiaTenderHubApp() {
                             uiState = uiState,
                             onSearchChange = viewModel::updateSearchQuery,
                             onQuickCityClick = viewModel::selectQuickCity,
+                            onMaxValueSelect = viewModel::setMaxValueLimit,
                             onUpdateFilters = viewModel::updateFilters,
                             onClearAll = viewModel::clearSearchAndFilters,
                             onRefresh = viewModel::refreshTenders,
                             onToggleSave = viewModel::toggleBookmark,
-                            isSignedIn = currentUser != null,
-                            onGoogleAccountClick = {
-                                if (currentUser != null) {
-                                    activeTab = HubTab.SAVED
-                                } else {
-                                    val credentialManager = CredentialManager.create(context)
-                                    launchGoogleSignIn(
-                                        context = context,
-                                        credentialManager = credentialManager,
-                                        scope = scope,
-                                        onAuthSuccess = {
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar("Signed in with Google")
-                                            }
-                                        },
-                                        onAuthError = { msg ->
-                                            scope.launch {
-                                                snackbarHostState.showSnackbar(msg)
-                                            }
-                                        },
-                                        onAuthCancelled = {}
-                                    )
-                                }
-                            }
+                            isSignedIn = true,
+                            onGoogleAccountClick = { activeTab = HubTab.SAVED }
                         )
 
                         HubTab.SAVED -> SavedScreen(

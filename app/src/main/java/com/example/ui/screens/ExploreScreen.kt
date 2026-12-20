@@ -35,6 +35,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CurrencyRupee
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
@@ -97,6 +98,7 @@ fun ExploreScreen(
     uiState: TendersUiState,
     onSearchChange: (String) -> Unit,
     onQuickCityClick: (String) -> Unit,
+    onMaxValueSelect: (Double?) -> Unit = {},
     onUpdateFilters: ((TenderFilters) -> TenderFilters) -> Unit,
     onClearAll: () -> Unit,
     onRefresh: () -> Unit,
@@ -371,6 +373,56 @@ fun ExploreScreen(
                             selectedLabelColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier.testTag("quick_city_chip_${city.lowercase()}")
+                    )
+                }
+            }
+        }
+
+        // Quick-select Max Tender Value (Budget Limit) chips
+        item(key = "quick_budget_limit") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
+                    .horizontalScroll(rememberScrollState())
+                    .padding(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(end = 2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.CurrencyRupee,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Limit:",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                TenderFilters.budgetPresets.forEach { (label, value) ->
+                    val selected = uiState.filters.maxValueInr == value
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onMaxValueSelect(value) },
+                        label = {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = LiveGreen,
+                            selectedLabelColor = CrispWhite
+                        ),
+                        modifier = Modifier.testTag("quick_budget_chip_${label.lowercase().replace(Regex("[^a-z0-9]"), "_")}")
                     )
                 }
             }

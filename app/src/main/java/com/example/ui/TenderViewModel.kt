@@ -67,6 +67,17 @@ class TenderViewModel(
 
     private val sampleFallback = SampleTenders.build()
 
+    init {
+        viewModelScope.launch {
+            guestBookmarksStore.maxTenderValueLimit.collect { savedMax ->
+                _filters.update { current ->
+                    if (current.maxValueInr == savedMax) current
+                    else current.copy(maxValueInr = savedMax)
+                }
+            }
+        }
+    }
+
     fun setAuthenticatedUser(uid: String?) {
         _currentUserId.value = uid?.takeIf { it.isNotBlank() }
     }
@@ -230,11 +241,28 @@ class TenderViewModel(
     }
 
     fun updateFilters(transform: (TenderFilters) -> TenderFilters) {
+        val previousMax = _filters.value.maxValueInr
         _filters.update(transform)
+        val updatedMax = _filters.value.maxValueInr
+        if (updatedMax != previousMax) {
+            viewModelScope.launch {
+                guestBookmarksStore.setMaxTenderValueLimit(updatedMax)
+            }
+        }
+    }
+
+    fun setMaxValueLimit(valueInr: Double?) {
+        _filters.update { it.copy(maxValueInr = valueInr) }
+        viewModelScope.launch {
+            guestBookmarksStore.setMaxTenderValueLimit(valueInr)
+        }
     }
 
     fun clearSearchAndFilters() {
         _filters.value = TenderFilters()
+        viewModelScope.launch {
+            guestBookmarksStore.setMaxTenderValueLimit(null)
+        }
     }
 
     fun refreshTenders() {
@@ -331,7 +359,10 @@ class TenderViewModel(
                 ClosingWindow.NEXT_7_DAYS -> daysLeft != null && daysLeft in 0..7
             }
 
-            matchesQuery && matchesState && matchesPortal && matchesCategory && matchesClosingWindow
+            val matchesMaxValue = filters.maxValueInr == null ||
+                tender.estimatedValue <= filters.maxValueInr
+
+            matchesQuery && matchesState && matchesPortal && matchesCategory && matchesClosingWindow && matchesMaxValue
         }
 
         return when (filters.sortOption) {

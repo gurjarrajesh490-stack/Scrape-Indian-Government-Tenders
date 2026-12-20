@@ -27,6 +27,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -43,6 +44,7 @@ import com.example.R
 import com.example.data.model.ClosingWindow
 import com.example.data.model.SortOption
 import com.example.data.model.TenderFilters
+import com.example.util.TenderFormatters
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -93,6 +95,63 @@ fun FilterSortSheet(
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Max Tender Value (Budget Limit)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SectionHeader(stringResource(R.string.max_value_label))
+                Text(
+                    text = draft.maxValueInr?.let { "Up to ${TenderFormatters.formatInrCompact(it)}" }
+                        ?: stringResource(R.string.max_value_all),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Text(
+                text = stringResource(R.string.max_value_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 8.dp)
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                TenderFilters.budgetPresets.forEach { (label, value) ->
+                    SelectablePillChip(
+                        label = label,
+                        selected = draft.maxValueInr == value,
+                        onClick = { draft = draft.copy(maxValueInr = value) },
+                        testTag = "budget_chip_${label.lowercase().replace(Regex("[^a-z0-9]"), "_")}"
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
+            // Smooth slider from ₹10 Lakh to ₹10 Crore (or step at right end = Any)
+            val sliderOptions = remember {
+                listOf(1_000_000.0, 2_500_000.0, 5_000_000.0, 10_000_000.0, 50_000_000.0, 100_000_000.0, 500_000_000.0, null)
+            }
+            val currentIndex = remember(draft.maxValueInr) {
+                val exact = sliderOptions.indexOfFirst { it == draft.maxValueInr }
+                if (exact >= 0) exact else sliderOptions.lastIndex
+            }
+            Slider(
+                value = currentIndex.toFloat(),
+                onValueChange = { raw ->
+                    val idx = raw.toInt().coerceIn(0, sliderOptions.lastIndex)
+                    draft = draft.copy(maxValueInr = sliderOptions[idx])
+                },
+                valueRange = 0f..sliderOptions.lastIndex.toFloat(),
+                steps = sliderOptions.size - 2,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("budget_limit_slider")
+            )
+
             Spacer(modifier = Modifier.height(16.dp))
 
             // Sort By

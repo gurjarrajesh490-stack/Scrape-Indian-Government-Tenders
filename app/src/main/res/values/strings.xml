@@ -2,9 +2,15 @@
     <string name="app_name">India Tender Hub</string>
     <string name="tagline">Live Indian Government Tenders</string>
     <string name="search_city_placeholder">Enter city name (e.g., Jaipur, Kotputli, Alwar, Delhi)…</string>
-    <string name="tab_explore">Explore</string>
+    <string name="tab_explore">Tenders</string>
     <string name="tab_saved">Saved</string>
-    <string name="tab_automation">Scraper</string>
+    <string name="tab_automation">Updates</string>
+    <string name="continue_with_google">Continue with Google</string>
+    <string name="login_subtitle">Sign in once to browse active Indian government tenders, set your budget limit, and sync saved tenders.</string>
+    <string name="login_security_note">Secure sign-in powered by Google &amp; Firebase Auth. You can sign out anytime from Saved.</string>
+    <string name="max_value_label">Max Tender Value</string>
+    <string name="max_value_all">Any Value</string>
+    <string name="max_value_hint">Only tenders up to this value will show until you change or reset this limit.</string>
     <string name="stat_total_active">Total Active</string>
     <string name="stat_city_count">Matching</string>
     <string name="stat_closing_soon">Closing Soon</string>
@@ -19,7 +25,7 @@
     <string name="reset_filters">Reset Filters</string>
     <string name="apply_filters">Apply</string>
     <string name="empty_tenders_title">No matching tenders found</string>
-    <string name="empty_tenders_subtitle">Try clearing your city search or loosening state, portal, or closing date filters.</string>
+    <string name="empty_tenders_subtitle">Try clearing your city search or increasing your max tender value / filter limits.</string>
     <string name="empty_saved_title">No saved tenders yet</string>
     <string name="empty_saved_subtitle">Tap the bookmark icon on any tender to track deadlines and download PDFs later.</string>
     <string name="sample_data_notice">Showing curated sample tenders while Firestore tenders collection is empty.</string>
