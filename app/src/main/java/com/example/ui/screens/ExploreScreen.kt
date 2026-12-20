@@ -33,10 +33,12 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
@@ -99,6 +101,8 @@ fun ExploreScreen(
     onClearAll: () -> Unit,
     onRefresh: () -> Unit,
     onToggleSave: (Tender) -> Unit,
+    isSignedIn: Boolean = false,
+    onGoogleAccountClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -218,15 +222,35 @@ fun ExploreScreen(
                                 )
                             }
 
-                            IconButton(
-                                onClick = onRefresh,
-                                modifier = Modifier.testTag("refresh_tenders_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Refresh,
-                                    contentDescription = stringResource(R.string.cd_refresh_tenders),
-                                    tint = CrispWhite
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = onGoogleAccountClick,
+                                    modifier = Modifier.testTag("home_google_login_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (isSignedIn) {
+                                            Icons.Rounded.VerifiedUser
+                                        } else {
+                                            Icons.Rounded.AccountCircle
+                                        },
+                                        contentDescription = if (isSignedIn) {
+                                            "Signed in with Google"
+                                        } else {
+                                            stringResource(R.string.sign_in_google)
+                                        },
+                                        tint = if (isSignedIn) LiveGreenBright else CrispWhite
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onRefresh,
+                                    modifier = Modifier.testTag("refresh_tenders_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Refresh,
+                                        contentDescription = stringResource(R.string.cd_refresh_tenders),
+                                        tint = CrispWhite
+                                    )
+                                }
                             }
                         }
                     }

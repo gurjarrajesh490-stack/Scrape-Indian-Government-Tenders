@@ -56,7 +56,9 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.firebase.attemptAutoSignIn
 import com.example.data.firebase.authStateFlow
+import com.example.data.firebase.launchGoogleSignIn
 import com.example.data.local.GuestBookmarksStore
+import kotlinx.coroutines.launch
 import com.example.data.repository.TenderRepository
 import com.example.ui.TenderViewModel
 import com.example.ui.screens.AutomationScreen
@@ -237,7 +239,31 @@ private fun IndiaTenderHubApp() {
                             onUpdateFilters = viewModel::updateFilters,
                             onClearAll = viewModel::clearSearchAndFilters,
                             onRefresh = viewModel::refreshTenders,
-                            onToggleSave = viewModel::toggleBookmark
+                            onToggleSave = viewModel::toggleBookmark,
+                            isSignedIn = currentUser != null,
+                            onGoogleAccountClick = {
+                                if (currentUser != null) {
+                                    activeTab = HubTab.SAVED
+                                } else {
+                                    val credentialManager = CredentialManager.create(context)
+                                    launchGoogleSignIn(
+                                        context = context,
+                                        credentialManager = credentialManager,
+                                        scope = scope,
+                                        onAuthSuccess = {
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar("Signed in with Google")
+                                            }
+                                        },
+                                        onAuthError = { msg ->
+                                            scope.launch {
+                                                snackbarHostState.showSnackbar(msg)
+                                            }
+                                        },
+                                        onAuthCancelled = {}
+                                    )
+                                }
+                            }
                         )
 
                         HubTab.SAVED -> SavedScreen(

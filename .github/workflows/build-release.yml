@@ -65,8 +65,22 @@ jobs:
             ls -la "$SDK_DIR/licenses" || true
           fi
 
-      - name: Make gradlew executable
-        run: chmod +x gradlew
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Resolve Gradle command
+        id: gradle_cmd
+        run: |
+          if [ -f gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x gradlew
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+            echo "Using repository Gradle Wrapper (./gradlew)"
+          else
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+            echo "gradlew not present in repository; using installed gradle 9.3.1"
+          fi
 
       - name: Ensure debug keystore exists on CI runner
         run: |
@@ -77,7 +91,7 @@ jobs:
             fi
           fi
           if [ ! -f debug.keystore ]; then
-            echo "Generating ephemeral CI debug keystore..."
+            echo "Generating ephemeral CI debug keystore (add its SHA-1 to Firebase Console for Google Sign-In)..."
             keytool -genkeypair -v \
               -keystore debug.keystore \
               -alias androiddebugkey \
@@ -88,9 +102,11 @@ jobs:
               -validity 10000 \
               -dname "CN=Android Debug,O=Android,C=US"
           fi
+          echo "Debug keystore fingerprints:"
+          keytool -list -v -keystore debug.keystore -alias androiddebugkey -storepass android | grep -E "SHA1:|SHA256:" || true
 
       - name: Build Debug APK & AAB
-        run: ./gradlew :app:assembleDebug :app:bundleDebug --no-daemon
+        run: ${{ steps.gradle_cmd.outputs.cmd }} :app:assembleDebug :app:bundleDebug --no-daemon
 
       - name: Check for Release Keystore Secrets
         id: check_keystore
@@ -114,7 +130,7 @@ jobs:
           KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
         run: |
           echo "$KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KEYSTORE_PATH"
-          ./gradlew :app:bundleRelease :app:assembleRelease --no-daemon
+          ${{ steps.gradle_cmd.outputs.cmd }} :app:bundleRelease :app:assembleRelease --no-daemon
 
       - name: Collect build outputs with clean filenames
         run: |
