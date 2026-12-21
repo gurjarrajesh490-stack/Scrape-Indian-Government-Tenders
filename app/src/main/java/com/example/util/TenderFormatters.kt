@@ -108,6 +108,39 @@ object TenderFormatters {
         }
     }
 
+    /** Downloads direct tender PDFs to the public Downloads folder without requiring login, falling back to browser. */
+    fun downloadOrOpenPdf(context: Context, url: String, tenderIdHint: String = "tender") {
+        val safeUrl = url.trim()
+        if (safeUrl.isEmpty() || !safeUrl.startsWith("https://")) {
+            openExternalUrl(context, safeUrl)
+            return
+        }
+        val looksLikePdf = safeUrl.endsWith(".pdf", ignoreCase = true) ||
+            safeUrl.contains("showbidDocument", ignoreCase = true)
+        if (!looksLikePdf) {
+            openExternalUrl(context, safeUrl)
+            return
+        }
+        try {
+            val safeName = tenderIdHint.replace(Regex("[^A-Za-z0-9_-]"), "_").take(40).ifBlank { "tender" }
+            val request = android.app.DownloadManager.Request(Uri.parse(safeUrl))
+                .setTitle("Tender $safeName.pdf")
+                .setDescription("Downloading official tender PDF")
+                .setMimeType("application/pdf")
+                .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, "Tender_${safeName}.pdf")
+            val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? android.app.DownloadManager
+            if (dm != null) {
+                dm.enqueue(request)
+                Toast.makeText(context, "Downloading PDF to Downloads…", Toast.LENGTH_SHORT).show()
+            } else {
+                openExternalUrl(context, safeUrl)
+            }
+        } catch (_: Exception) {
+            openExternalUrl(context, safeUrl)
+        }
+    }
+
     fun shareTender(context: Context, title: String, tenderId: String, pdfUrl: String) {
         val text = buildString {
             append(title)

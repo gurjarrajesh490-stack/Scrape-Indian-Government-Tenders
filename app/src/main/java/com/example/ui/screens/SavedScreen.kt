@@ -431,7 +431,7 @@ fun SavedScreen(
                         tender = tender,
                         isSaved = true,
                         onToggleSave = { onToggleSave(tender) },
-                        onOpenPdf = { TenderFormatters.openExternalUrl(context, tender.pdfUrl) },
+                        onOpenPdf = { TenderFormatters.downloadOrOpenPdf(context, tender.pdfUrl, tender.effectiveId) },
                         onShare = {
                             TenderFormatters.shareTender(
                                 context,

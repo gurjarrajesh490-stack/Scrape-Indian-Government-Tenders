@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,10 +59,14 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import java.text.NumberFormat
+import java.util.Locale
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -119,6 +124,30 @@ fun ExploreScreen(
     var showFilterSheet by remember { mutableStateOf(false) }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val listState = rememberLazyListState()
+
+    // Auto-load next batch of live bids smoothly as user scrolls near the bottom
+    val shouldAutoLoadMore by remember(
+        uiState.dataSource,
+        uiState.isLoadingMore,
+        uiState.isDirectSyncing,
+        uiState.filteredTenders.size
+    ) {
+        derivedStateOf {
+            if (uiState.dataSource != TenderDataSource.DeviceLive) return@derivedStateOf false
+            if (uiState.isLoadingMore || uiState.isDirectSyncing) return@derivedStateOf false
+            if (uiState.filteredTenders.isEmpty()) return@derivedStateOf false
+            val totalItems = listState.layoutInfo.totalItemsCount
+            val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+            totalItems > 6 && lastVisible >= totalItems - 5
+        }
+    }
+
+    LaunchedEffect(shouldAutoLoadMore, uiState.allTenders.size) {
+        if (shouldAutoLoadMore && uiState.allTenders.size < maxOf(uiState.totalServerAvailable, 1200)) {
+            onLoadMoreLive()
+        }
+    }
 
     Box(
         modifier = modifier
@@ -126,6 +155,7 @@ fun ExploreScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
@@ -140,11 +170,11 @@ fun ExploreScreen(
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.background)
             ) {
-                // Deep Navy Hero Background
+                // Compact Deep Navy Mobile-First Header
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(178.dp + statusBarTop)
+                        .height(126.dp + statusBarTop)
                         .background(DeepNavy)
                 ) {
                     Image(
@@ -173,9 +203,9 @@ fun ExploreScreen(
                             .widthIn(max = 720.dp)
                             .align(Alignment.TopCenter)
                             .padding(
-                                top = statusBarTop + 16.dp,
+                                top = statusBarTop + 10.dp,
                                 start = 16.dp,
-                                end = 12.dp
+                                end = 10.dp
                             )
                     ) {
                         Row(
@@ -222,17 +252,12 @@ fun ExploreScreen(
                                         )
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(8.dp))
+                                Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = stringResource(R.string.app_name),
-                                    style = MaterialTheme.typography.headlineMedium,
-                                    color = CrispWhite
-                                )
-                                Spacer(modifier = Modifier.height(2.dp))
-                                Text(
-                                    text = "GeM • CPPP • State eProcurement",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = CrispWhite.copy(alpha = 0.78f)
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = CrispWhite,
+                                    fontWeight = FontWeight.Bold
                                 )
                             }
 
@@ -276,12 +301,12 @@ fun ExploreScreen(
                         .fillMaxWidth()
                         .widthIn(max = 720.dp)
                         .align(Alignment.TopCenter)
-                        .padding(top = statusBarTop + 146.dp, start = 16.dp, end = 16.dp)
+                        .padding(top = statusBarTop + 96.dp, start = 16.dp, end = 16.dp)
                 ) {
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(58.dp),
+                            .height(52.dp),
                         shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surface,
                         shadowElevation = 6.dp,
@@ -575,8 +600,14 @@ fun ExploreScreen(
                             ),
                             modifier = Modifier.clickable { onOpenLivePortal(st.portal) }
                         ) {
+                            val chipLabel = if (st.succeeded) {
+                                val shownTotal = maxOf(st.totalAvailable, st.count)
+                                "${st.portal.shortLabel}: ${formatCountCompact(shownTotal)} live"
+                            } else {
+                                "${st.portal.shortLabel}: Open"
+                            }
                             Text(
-                                text = "${st.portal.shortLabel}: ${if (st.succeeded) "${st.count} live" else "Open"}",
+                                text = chipLabel,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (st.succeeded) LiveGreen else MaterialTheme.colorScheme.onSurfaceVariant,
                                 fontWeight = FontWeight.Medium,
@@ -599,7 +630,7 @@ fun ExploreScreen(
             ) {
                 SummaryStatCard(
                     label = stringResource(R.string.stat_total_active),
-                    value = uiState.totalActiveCount.toString(),
+                    value = formatCountCompact(uiState.totalActiveCount),
                     accentColor = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.weight(1f)
                 )
@@ -609,13 +640,13 @@ fun ExploreScreen(
                     } else {
                         stringResource(R.string.stat_city_count)
                     },
-                    value = uiState.matchingCount.toString(),
+                    value = formatCountIndian(uiState.matchingCount),
                     accentColor = LiveGreen,
                     modifier = Modifier.weight(1f)
                 )
                 SummaryStatCard(
                     label = stringResource(R.string.stat_closing_soon),
-                    value = uiState.closingSoonCount.toString(),
+                    value = formatCountIndian(uiState.closingSoonCount),
                     accentColor = UrgentRed,
                     modifier = Modifier.weight(1f)
                 )
@@ -633,10 +664,19 @@ fun ExploreScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
+                    val countHeadline = if (
+                        uiState.dataSource == TenderDataSource.DeviceLive &&
+                        uiState.totalServerAvailable > uiState.matchingCount
+                    ) {
+                        "Showing ${formatCountIndian(uiState.matchingCount)} of ${formatCountIndian(uiState.totalServerAvailable)}"
+                    } else {
+                        "${formatCountIndian(uiState.matchingCount)} Tender${if (uiState.matchingCount == 1) "" else "s"} Found"
+                    }
                     Text(
-                        text = "${uiState.matchingCount} Tender${if (uiState.matchingCount == 1) "" else "s"} Found",
+                        text = countHeadline,
                         style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1
                     )
                     Text(
                         text = "Sorted by ${uiState.filters.sortOption.label}",
@@ -747,7 +787,7 @@ fun ExploreScreen(
                         tender = tender,
                         isSaved = uiState.savedIds.contains(tender.effectiveId),
                         onToggleSave = { onToggleSave(tender) },
-                        onOpenPdf = { TenderFormatters.openExternalUrl(context, tender.pdfUrl) },
+                        onOpenPdf = { TenderFormatters.downloadOrOpenPdf(context, tender.pdfUrl, tender.effectiveId) },
                         onShare = {
                             TenderFormatters.shareTender(
                                 context,
@@ -793,7 +833,7 @@ fun ExploreScreen(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Load More Live Bids")
+                                Text("Load More Live Bids (+30)")
                             }
                         }
                     }
@@ -920,4 +960,13 @@ private fun EmptyTendersState(
             }
         }
     }
+}
+
+private fun formatCountIndian(count: Int): String =
+    NumberFormat.getIntegerInstance(Locale("en", "IN")).format(count.coerceAtLeast(0))
+
+private fun formatCountCompact(count: Int): String = when {
+    count >= 100_000 -> String.format(Locale.US, "%.1fL", count / 100_000.0)
+    count >= 10_000 -> String.format(Locale.US, "%.1fK", count / 1_000.0)
+    else -> formatCountIndian(count)
 }

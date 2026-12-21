@@ -68,12 +68,14 @@ data class PortalFetchStatus(
     val portal: LivePortal,
     val count: Int,
     val note: String,
-    val succeeded: Boolean
+    val succeeded: Boolean,
+    val totalAvailable: Int = count
 )
 
 data class DirectSyncResult(
     val tenders: List<Tender>,
     val statuses: List<PortalFetchStatus>,
+    val totalServerCount: Int,
     val syncedAtLabel: String
 )
 
@@ -149,21 +151,28 @@ object DirectPortalFetcher {
 
     suspend fun fetchAll(searchHint: String = ""): DirectSyncResult = withContext(Dispatchers.IO) {
         val cleanHint = searchHint.trim().take(40)
-        val gemDeferred = async { fetchGemBidsPages(searchHint = cleanHint, startPage = 1, pageCount = 3) }
+        val gemDeferred = async { fetchGemBidsPages(searchHint = cleanHint, startPage = 1, pageCount = 5) }
         val cpppDeferred = async { fetchCpppCentral() }
         val rajDeferred = async {
             fetchNicgepPortal(
                 portal = LivePortal.RAJ_EPROC,
                 warmupUrl = "https://eproc.rajasthan.gov.in/nicgep/app",
-                activeUrl = LivePortal.RAJ_EPROC.url,
+                activeUrls = listOf(
+                    "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page",
+                    "https://eproc.rajasthan.gov.in/nicgep/app"
+                ),
                 defaultState = "rajasthan"
             )
         }
+        val spppDeferred = async { fetchSpppRajasthan() }
         val etendersDeferred = async {
             fetchNicgepPortal(
                 portal = LivePortal.CENTRAL_ETENDERS,
                 warmupUrl = "https://etenders.gov.in/eprocure/app",
-                activeUrl = LivePortal.CENTRAL_ETENDERS.url,
+                activeUrls = listOf(
+                    "https://etenders.gov.in/eprocure/app?page=FrontEndLatestActiveTenders&service=page",
+                    "https://etenders.gov.in/eprocure/app"
+                ),
                 defaultState = "central"
             )
         }
@@ -172,6 +181,7 @@ object DirectPortalFetcher {
             gemDeferred.await(),
             cpppDeferred.await(),
             rajDeferred.await(),
+            spppDeferred.await(),
             etendersDeferred.await()
         )
 
@@ -185,17 +195,28 @@ object DirectPortalFetcher {
             }
         }
 
+        val statuses = results.map { it.second }
+        val totalServerCount = statuses.sumOf { maxOf(it.totalAvailable, it.count) }
         val timeFmt = SimpleDateFormat("hh:mm a", Locale.US)
         DirectSyncResult(
             tenders = deduped.values.toList(),
-            statuses = results.map { it.second },
+            statuses = statuses,
+            totalServerCount = maxOf(totalServerCount, deduped.size),
             syncedAtLabel = timeFmt.format(Date())
         )
     }
 
-    suspend fun fetchMoreGemBids(page: Int, searchHint: String = ""): Pair<List<Tender>, PortalFetchStatus> =
+    suspend fun fetchMoreGemBids(
+        startPage: Int,
+        pageCount: Int = 3,
+        searchHint: String = ""
+    ): Pair<List<Tender>, PortalFetchStatus> =
         withContext(Dispatchers.IO) {
-            fetchGemBidsPages(searchHint = searchHint.trim().take(40), startPage = page.coerceAtLeast(1), pageCount = 1)
+            fetchGemBidsPages(
+                searchHint = searchHint.trim().take(40),
+                startPage = startPage.coerceAtLeast(1),
+                pageCount = pageCount.coerceIn(1, 5)
+            )
         }
 
     private fun fetchGemBidsPages(
@@ -221,6 +242,7 @@ object DirectPortalFetcher {
             val csrf = extractGemCsrf(warmup.body) ?: cookies["csrf_gem_cookie"].orEmpty()
             val deduped = LinkedHashMap<String, Tender>()
             var lastApiCode = 200
+            var reportedTotal = 0
 
             for (page in startPage until (startPage + pageCount)) {
                 val payloadObj = JSONObject().apply {
@@ -273,9 +295,12 @@ object DirectPortalFetcher {
                 }
 
                 val root = JSONObject(apiResp.body)
-                val docs = root.optJSONObject("response")
-                    ?.optJSONObject("response")
-                    ?.optJSONArray("docs")
+                val innerResp = root.optJSONObject("response")?.optJSONObject("response")
+                if (innerResp != null) {
+                    val found = innerResp.optInt("numFound", 0)
+                    if (found > reportedTotal) reportedTotal = found
+                }
+                val docs = innerResp?.optJSONArray("docs")
                     ?: root.optJSONObject("response")?.optJSONArray("docs")
                     ?: JSONArray()
 
@@ -347,13 +372,21 @@ object DirectPortalFetcher {
 
             val list = deduped.values.toList()
             if (list.isNotEmpty()) {
-                list to PortalFetchStatus(LivePortal.GEM, list.size, "Live from phone", true)
+                val totalAvail = maxOf(reportedTotal, list.size)
+                list to PortalFetchStatus(
+                    portal = LivePortal.GEM,
+                    count = list.size,
+                    totalAvailable = totalAvail,
+                    note = "Live from phone",
+                    succeeded = true
+                )
             } else {
                 emptyList<Tender>() to PortalFetchStatus(
-                    LivePortal.GEM,
-                    0,
-                    if (lastApiCode !in 200..299) "HTTP $lastApiCode — open Live tab" else "0 bids — try Any / clear search",
-                    false
+                    portal = LivePortal.GEM,
+                    count = 0,
+                    totalAvailable = 0,
+                    note = if (lastApiCode !in 200..299) "HTTP $lastApiCode — open Live tab" else "0 bids — try Any / clear search",
+                    succeeded = false
                 )
             }
         } catch (e: Exception) {
@@ -361,6 +394,7 @@ object DirectPortalFetcher {
             emptyList<Tender>() to PortalFetchStatus(
                 portal = LivePortal.GEM,
                 count = 0,
+                totalAvailable = 0,
                 note = conciseError(e),
                 succeeded = false
             )
@@ -402,44 +436,111 @@ object DirectPortalFetcher {
         }
     }
 
+    private fun fetchSpppRajasthan(): Pair<List<Tender>, PortalFetchStatus> {
+        val cookies = mutableMapOf<String, String>()
+        return try {
+            val resp = executeGet(
+                urlStr = LivePortal.RAJ_SPPP.url,
+                cookies = cookies
+            )
+            if (resp.code !in 200..299) {
+                return emptyList<Tender>() to PortalFetchStatus(
+                    portal = LivePortal.RAJ_SPPP,
+                    count = 0,
+                    note = "HTTP ${resp.code} — open Live tab",
+                    succeeded = false,
+                    totalAvailable = 0
+                )
+            }
+            val tenders = parseHtmlTenderTable(
+                html = resp.body,
+                portalName = LivePortal.RAJ_SPPP.label,
+                baseUrl = "https://sppp.rajasthan.gov.in",
+                fallbackUrl = LivePortal.RAJ_SPPP.url,
+                defaultState = "rajasthan"
+            )
+            if (tenders.isNotEmpty()) {
+                tenders to PortalFetchStatus(
+                    portal = LivePortal.RAJ_SPPP,
+                    count = tenders.size,
+                    note = "Live from phone",
+                    succeeded = true,
+                    totalAvailable = tenders.size
+                )
+            } else {
+                emptyList<Tender>() to PortalFetchStatus(
+                    portal = LivePortal.RAJ_SPPP,
+                    count = 0,
+                    note = "Open Live tab",
+                    succeeded = false,
+                    totalAvailable = 0
+                )
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "SPPP direct fetch failed", e)
+            emptyList<Tender>() to PortalFetchStatus(
+                portal = LivePortal.RAJ_SPPP,
+                count = 0,
+                note = conciseError(e),
+                succeeded = false,
+                totalAvailable = 0
+            )
+        }
+    }
+
     private fun fetchNicgepPortal(
         portal: LivePortal,
         warmupUrl: String,
-        activeUrl: String,
+        activeUrls: List<String>,
         defaultState: String
     ): Pair<List<Tender>, PortalFetchStatus> {
         val cookies = mutableMapOf<String, String>()
         return try {
             executeGet(warmupUrl, cookies)
-            val resp = executeGet(
-                urlStr = activeUrl,
-                cookies = cookies,
-                extraHeaders = mapOf("Referer" to warmupUrl)
-            )
-            if (resp.code !in 200..299) {
-                return emptyList<Tender>() to PortalFetchStatus(
-                    portal,
-                    0,
-                    "HTTP ${resp.code} — open Live tab",
-                    false
+            var lastCode = 200
+            for (url in activeUrls) {
+                val resp = executeGet(
+                    urlStr = url,
+                    cookies = cookies,
+                    extraHeaders = mapOf("Referer" to warmupUrl)
                 )
+                lastCode = resp.code
+                if (resp.code !in 200..299) continue
+                val baseOrigin = URL(url).let { "${it.protocol}://${it.host}" }
+                val tenders = parseHtmlTenderTable(
+                    html = resp.body,
+                    portalName = portal.label,
+                    baseUrl = baseOrigin,
+                    fallbackUrl = url,
+                    defaultState = defaultState
+                )
+                if (tenders.isNotEmpty()) {
+                    return tenders to PortalFetchStatus(
+                        portal = portal,
+                        count = tenders.size,
+                        note = "Live from phone",
+                        succeeded = true,
+                        totalAvailable = tenders.size
+                    )
+                }
             }
-            val baseOrigin = URL(activeUrl).let { "${it.protocol}://${it.host}" }
-            val tenders = parseHtmlTenderTable(
-                html = resp.body,
-                portalName = portal.label,
-                baseUrl = baseOrigin,
-                fallbackUrl = activeUrl,
-                defaultState = defaultState
+            val note = if (lastCode !in 200..299) "HTTP $lastCode — open Live tab" else "Open Live tab"
+            emptyList<Tender>() to PortalFetchStatus(
+                portal = portal,
+                count = 0,
+                note = note,
+                succeeded = false,
+                totalAvailable = 0
             )
-            if (tenders.isNotEmpty()) {
-                tenders to PortalFetchStatus(portal, tenders.size, "Live from phone", true)
-            } else {
-                emptyList<Tender>() to PortalFetchStatus(portal, 0, "Open Live tab", false)
-            }
         } catch (e: Exception) {
             Log.w(TAG, "${portal.label} direct fetch failed", e)
-            emptyList<Tender>() to PortalFetchStatus(portal, 0, conciseError(e), false)
+            emptyList<Tender>() to PortalFetchStatus(
+                portal = portal,
+                count = 0,
+                note = conciseError(e),
+                succeeded = false,
+                totalAvailable = 0
+            )
         }
     }
 
@@ -502,7 +603,7 @@ object DirectPortalFetcher {
                 closingDate = closingIso,
                 pdfUrl = resolvedUrl
             )
-            if (tenders.size >= 25) break
+            if (tenders.size >= 200) break
         }
         return tenders
     }

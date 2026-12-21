@@ -512,8 +512,9 @@ fun LivePortalScreen(
                             setSupportMultipleWindows(false)
                             builtInZoomControls = true
                             displayZoomControls = false
-                            useWideViewPort = true
-                            loadWithOverviewMode = true
+                            useWideViewPort = false
+                            loadWithOverviewMode = false
+                            textZoom = 105
                             javaScriptCanOpenWindowsAutomatically = false
                             userAgentString = PORTAL_USER_AGENT
                         }
@@ -521,7 +522,7 @@ fun LivePortalScreen(
                         setDownloadListener(
                             DownloadListener { url, _, _, _, _ ->
                                 if (url.startsWith("https://")) {
-                                    TenderFormatters.openExternalUrl(ctx, url)
+                                    TenderFormatters.downloadOrOpenPdf(ctx, url, selectedPortal.shortLabel)
                                 }
                             }
                         )
@@ -548,6 +549,10 @@ fun LivePortalScreen(
                                 if (!url.isNullOrBlank()) currentUrl = url
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
+                                // Always enforce crisp mobile-first viewport scaling (never desktop zoom-out)
+                                if (errorMessage == null) {
+                                    view?.evaluateJavascript(MOBILE_VIEWPORT_SCRIPT, null)
+                                }
                                 // Gently auto-fill the user's app filter right on the portal page
                                 if (activeSearchTerm.isNotBlank() && errorMessage == null) {
                                     applyAppFilterToPage(showToast = false)
@@ -586,7 +591,7 @@ fun LivePortalScreen(
                                 if (fullUrl.endsWith(".pdf", ignoreCase = true) ||
                                     fullUrl.contains("showbidDocument", ignoreCase = true)
                                 ) {
-                                    TenderFormatters.openExternalUrl(ctx, fullUrl)
+                                    TenderFormatters.downloadOrOpenPdf(ctx, fullUrl, selectedPortal.shortLabel)
                                     return true
                                 }
 
@@ -762,6 +767,28 @@ private fun buildAutoFillFilterScript(
         })();
     """.trimIndent()
 }
+
+private val MOBILE_VIEWPORT_SCRIPT = """
+    (function() {
+      try {
+        var meta = document.querySelector('meta[name="viewport"]');
+        if (!meta) {
+          meta = document.createElement('meta');
+          meta.name = 'viewport';
+          document.head && document.head.appendChild(meta);
+        }
+        if (meta) {
+          meta.content = 'width=device-width, initial-scale=1.0, maximum-scale=3.0, user-scalable=yes';
+        }
+        if (!document.getElementById('ith-mobile-style') && document.head) {
+          var style = document.createElement('style');
+          style.id = 'ith-mobile-style';
+          style.textContent = 'html, body { max-width: 100vw !important; overflow-x: auto !important; -webkit-text-size-adjust: 105%; } table { max-width: 100% !important; display: block !important; overflow-x: auto !important; } img { max-width: 100% !important; height: auto !important; }';
+          document.head.appendChild(style);
+        }
+      } catch (e) {}
+    })();
+""".trimIndent()
 
 private fun copyTextToClipboard(context: Context, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return

@@ -152,21 +152,18 @@ private fun IndiaTenderHubApp() {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable { mutableStateOf(HubTab.EXPLORE) }
     var selectedLivePortal by rememberSaveable { mutableStateOf(LivePortal.GEM) }
-    var guestBrowseEnabled by rememberSaveable { mutableStateOf(false) }
-    var isCheckingAuth by remember { mutableStateOf(auth.currentUser == null) }
+    var showOptionalLogin by rememberSaveable { mutableStateOf(false) }
 
-    // Silent startup Credential Manager auto sign-in for returning users
+    // Silent background Credential Manager auto sign-in for returning users (never blocks browsing)
     LaunchedEffect(Unit) {
-        if (auth.currentUser != null) {
-            isCheckingAuth = false
-        } else {
+        if (auth.currentUser == null) {
             val credentialManager = CredentialManager.create(context)
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
                 scope = scope,
-                onAuthSuccess = { isCheckingAuth = false },
-                onUnauthenticated = { isCheckingAuth = false }
+                onAuthSuccess = { showOptionalLogin = false },
+                onUnauthenticated = { /* Stay in guest browsing mode cleanly */ }
             )
         }
     }
@@ -175,7 +172,7 @@ private fun IndiaTenderHubApp() {
     LaunchedEffect(currentUser?.uid) {
         viewModel.setAuthenticatedUser(currentUser?.uid)
         if (currentUser != null) {
-            isCheckingAuth = false
+            showOptionalLogin = false
         }
     }
 
@@ -185,39 +182,15 @@ private fun IndiaTenderHubApp() {
         }
     }
 
-    if (isCheckingAuth && currentUser == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(DeepNavy),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                CircularProgressIndicator(
-                    color = CrispWhite,
-                    strokeWidth = 3.dp,
-                    modifier = Modifier.size(34.dp)
-                )
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = CrispWhite
-                )
-            }
-        }
-        return
-    }
-
-    if (currentUser == null && !guestBrowseEnabled) {
+    if (showOptionalLogin && currentUser == null) {
+        BackHandler { showOptionalLogin = false }
         LoginScreen(
             onLoginSuccess = {
-                guestBrowseEnabled = false
+                showOptionalLogin = false
                 activeTab = HubTab.EXPLORE
             },
             onContinueAsGuest = {
-                guestBrowseEnabled = true
-                activeTab = HubTab.EXPLORE
+                showOptionalLogin = false
             }
         )
         return
@@ -320,7 +293,7 @@ private fun IndiaTenderHubApp() {
                                 if (currentUser != null) {
                                     activeTab = HubTab.SAVED
                                 } else {
-                                    guestBrowseEnabled = false
+                                    showOptionalLogin = true
                                 }
                             }
                         )

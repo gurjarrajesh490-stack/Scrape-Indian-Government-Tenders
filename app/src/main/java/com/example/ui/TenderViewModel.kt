@@ -47,6 +47,7 @@ data class TendersUiState(
     val availablePortals: List<String> = listOf(TenderFilters.ALL_OPTION),
     val availableCategories: List<String> = listOf(TenderFilters.ALL_OPTION),
     val totalActiveCount: Int = 0,
+    val totalServerAvailable: Int = 0,
     val matchingCount: Int = 0,
     val closingSoonCount: Int = 0,
     val isDirectSyncing: Boolean = false,
@@ -75,6 +76,7 @@ class TenderViewModel(
     private data class DirectSyncState(
         val tenders: List<Tender> = emptyList(),
         val statuses: List<PortalFetchStatus> = emptyList(),
+        val totalServerAvailable: Int = 0,
         val isSyncing: Boolean = false,
         val isLoadingMore: Boolean = false,
         val gemPagesLoaded: Int = 0,
@@ -288,7 +290,10 @@ class TenderViewModel(
             availableStates = states,
             availablePortals = portals,
             availableCategories = categories,
-            totalActiveCount = totalActive,
+            totalActiveCount = if (catalog.dataSource == TenderDataSource.DeviceLive && catalog.directSync.totalServerAvailable > totalActive) {
+                catalog.directSync.totalServerAvailable
+            } else totalActive,
+            totalServerAvailable = catalog.directSync.totalServerAvailable,
             matchingCount = filtered.size,
             closingSoonCount = closingSoon,
             isDirectSyncing = catalog.directSync.isSyncing,
@@ -368,17 +373,18 @@ class TenderViewModel(
             _directSyncState.value = DirectSyncState(
                 tenders = result.tenders,
                 statuses = result.statuses,
+                totalServerAvailable = result.totalServerCount,
                 isSyncing = false,
                 isLoadingMore = false,
-                gemPagesLoaded = if (gemCount > 0) 3 else 0,
+                gemPagesLoaded = if (gemCount > 0) 5 else 0,
                 lastSyncedLabel = result.syncedAtLabel
             )
             if (!silent || result.tenders.isNotEmpty()) {
                 val msg = if (result.tenders.isNotEmpty()) {
                     if (hint.isNotBlank()) {
-                        "Loaded ${result.tenders.size} live bid${if (result.tenders.size == 1) "" else "s"} for \"$hint\""
+                        "Loaded ${result.tenders.size} of ${result.totalServerCount} live bids for \"$hint\""
                     } else {
-                        "Loaded ${result.tenders.size} live tender${if (result.tenders.size == 1) "" else "s"} from your phone"
+                        "Loaded ${result.tenders.size} of ${result.totalServerCount} live tenders"
                     }
                 } else {
                     if (hint.isNotBlank()) {
@@ -395,12 +401,17 @@ class TenderViewModel(
     fun loadMoreLiveBids() {
         val current = _directSyncState.value
         if (current.isSyncing || current.isLoadingMore) return
-        val nextPage = (current.gemPagesLoaded + 1).coerceAtLeast(1)
+        val nextStartPage = (current.gemPagesLoaded + 1).coerceAtLeast(1)
+        val batchSize = 3
         val hint = _filters.value.searchQuery.trim()
         _directSyncState.update { it.copy(isLoadingMore = true) }
         viewModelScope.launch {
             val (newTenders, gemStatus) = try {
-                DirectPortalFetcher.fetchMoreGemBids(page = nextPage, searchHint = hint)
+                DirectPortalFetcher.fetchMoreGemBids(
+                    startPage = nextStartPage,
+                    pageCount = batchSize,
+                    searchHint = hint
+                )
             } catch (e: Exception) {
                 Log.w(TAG, "Load more GeM bids failed", e)
                 _directSyncState.update { it.copy(isLoadingMore = false) }
@@ -414,21 +425,30 @@ class TenderViewModel(
             val addedCount = mergedList.size - _directSyncState.value.tenders.size
             val updatedStatuses = _directSyncState.value.statuses.map { st ->
                 if (st.portal == com.example.data.live.LivePortal.GEM) {
-                    gemStatus.copy(count = mergedList.count { it.sourcePortal == "GeM" }, succeeded = true)
+                    gemStatus.copy(
+                        count = mergedList.count { it.sourcePortal == "GeM" },
+                        totalAvailable = maxOf(st.totalAvailable, gemStatus.totalAvailable),
+                        succeeded = true
+                    )
                 } else st
             }
+            val updatedServerTotal = maxOf(
+                current.totalServerAvailable,
+                updatedStatuses.sumOf { maxOf(it.totalAvailable, it.count) },
+                mergedList.size
+            )
             _directSyncState.update {
                 it.copy(
                     tenders = mergedList,
                     statuses = updatedStatuses,
+                    totalServerAvailable = updatedServerTotal,
                     isLoadingMore = false,
-                    gemPagesLoaded = nextPage
+                    gemPagesLoaded = nextStartPage + batchSize - 1
                 )
             }
-            _snackbarMessage.tryEmit(
-                if (addedCount > 0) "Added $addedCount more live GeM bid${if (addedCount == 1) "" else "s"}"
-                else "No more new bids on page $nextPage"
-            )
+            if (addedCount > 0) {
+                _snackbarMessage.tryEmit("Added $addedCount more live bids (${mergedList.size} loaded)")
+            }
         }
     }
 
