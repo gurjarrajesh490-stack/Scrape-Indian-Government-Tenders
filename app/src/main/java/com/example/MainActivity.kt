@@ -300,8 +300,11 @@ private fun IndiaTenderHubApp() {
 
                         HubTab.LIVE -> LivePortalScreen(
                             selectedPortal = selectedLivePortal,
-                            appFilters = uiState.filters,
-                            onSelectPortal = { selectedLivePortal = it }
+                            uiState = uiState,
+                            onSelectPortal = { selectedLivePortal = it },
+                            onToggleSave = viewModel::toggleBookmark,
+                            onSyncLivePhone = { viewModel.syncLiveFromPhone(silent = false, force = true) },
+                            onLoadMoreLive = viewModel::loadMoreLiveBids
                         )
 
                         HubTab.SAVED -> SavedScreen(
