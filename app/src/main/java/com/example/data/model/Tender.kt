@@ -131,5 +131,9 @@ data class TenderFilters(
 
 sealed interface TenderDataSource {
     data object FirestoreLive : TenderDataSource
+    data object DeviceLive : TenderDataSource
     data object FallbackSample : TenderDataSource
+
+    val isLive: Boolean
+        get() = this is FirestoreLive || this is DeviceLive
 }

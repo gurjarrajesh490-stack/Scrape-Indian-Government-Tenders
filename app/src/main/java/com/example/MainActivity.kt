@@ -23,10 +23,12 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.Alignment
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.TravelExplore
 import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -63,11 +65,13 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.data.firebase.attemptAutoSignIn
 import com.example.data.firebase.authStateFlow
+import com.example.data.live.LivePortal
 import com.example.data.local.GuestBookmarksStore
 import com.example.data.repository.TenderRepository
 import com.example.ui.TenderViewModel
 import com.example.ui.screens.AutomationScreen
 import com.example.ui.screens.ExploreScreen
+import com.example.ui.screens.LivePortalScreen
 import com.example.ui.screens.LoginScreen
 import com.example.ui.screens.SavedScreen
 import com.example.ui.theme.CrispWhite
@@ -89,6 +93,12 @@ private enum class HubTab(
         selectedIcon = Icons.Rounded.TravelExplore,
         unselectedIcon = Icons.Outlined.TravelExplore
     ),
+    LIVE(
+        route = "live",
+        labelRes = R.string.tab_live,
+        selectedIcon = Icons.Rounded.Public,
+        unselectedIcon = Icons.Outlined.Public
+    ),
     SAVED(
         route = "saved",
         labelRes = R.string.tab_saved,
@@ -98,8 +108,8 @@ private enum class HubTab(
     AUTOMATION(
         route = "automation",
         labelRes = R.string.tab_automation,
-        selectedIcon = Icons.Rounded.Code,
-        unselectedIcon = Icons.Outlined.Code
+        selectedIcon = Icons.Rounded.Sync,
+        unselectedIcon = Icons.Outlined.Sync
     )
 }
 
@@ -141,6 +151,7 @@ private fun IndiaTenderHubApp() {
 
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var activeTab by rememberSaveable { mutableStateOf(HubTab.EXPLORE) }
+    var selectedLivePortal by rememberSaveable { mutableStateOf(LivePortal.GEM) }
     var guestBrowseEnabled by rememberSaveable { mutableStateOf(false) }
     var isCheckingAuth by remember { mutableStateOf(auth.currentUser == null) }
 
@@ -297,6 +308,11 @@ private fun IndiaTenderHubApp() {
                             onUpdateFilters = viewModel::updateFilters,
                             onClearAll = viewModel::clearSearchAndFilters,
                             onRefresh = viewModel::refreshTenders,
+                            onSyncLivePhone = { viewModel.syncLiveFromPhone(silent = false) },
+                            onOpenLivePortal = { portal ->
+                                selectedLivePortal = portal
+                                activeTab = HubTab.LIVE
+                            },
                             onToggleSave = viewModel::toggleBookmark,
                             isSignedIn = currentUser != null,
                             onGoogleAccountClick = {
@@ -308,6 +324,12 @@ private fun IndiaTenderHubApp() {
                             }
                         )
 
+                        HubTab.LIVE -> LivePortalScreen(
+                            selectedPortal = selectedLivePortal,
+                            activeCityFilter = uiState.filters.searchQuery,
+                            onSelectPortal = { selectedLivePortal = it }
+                        )
+
                         HubTab.SAVED -> SavedScreen(
                             currentUser = currentUser,
                             uiState = uiState,
@@ -316,7 +338,14 @@ private fun IndiaTenderHubApp() {
                             onExploreClick = { activeTab = HubTab.EXPLORE }
                         )
 
-                        HubTab.AUTOMATION -> AutomationScreen(uiState = uiState)
+                        HubTab.AUTOMATION -> AutomationScreen(
+                            uiState = uiState,
+                            onSyncLivePhone = { viewModel.syncLiveFromPhone(silent = false) },
+                            onOpenLivePortal = { portal ->
+                                selectedLivePortal = portal
+                                activeTab = HubTab.LIVE
+                            }
+                        )
                     }
                 }
             }

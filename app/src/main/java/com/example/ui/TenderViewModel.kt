@@ -3,6 +3,8 @@ package com.example.ui
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.live.DirectPortalFetcher
+import com.example.data.live.PortalFetchStatus
 import com.example.data.local.GuestBookmarksStore
 import com.example.data.model.ClosingWindow
 import com.example.data.model.SampleTenders
@@ -47,6 +49,9 @@ data class TendersUiState(
     val totalActiveCount: Int = 0,
     val matchingCount: Int = 0,
     val closingSoonCount: Int = 0,
+    val isDirectSyncing: Boolean = false,
+    val portalStatuses: List<PortalFetchStatus> = emptyList(),
+    val lastDirectSyncLabel: String? = null,
     val errorBanner: String? = null
 )
 
@@ -64,6 +69,16 @@ class TenderViewModel(
 
     private val _errorBanner = MutableStateFlow<String?>(null)
     val errorBanner: StateFlow<String?> = _errorBanner.asStateFlow()
+
+    private data class DirectSyncState(
+        val tenders: List<Tender> = emptyList(),
+        val statuses: List<PortalFetchStatus> = emptyList(),
+        val isSyncing: Boolean = false,
+        val lastSyncedLabel: String? = null
+    )
+
+    private val _directSyncState = MutableStateFlow(DirectSyncState())
+    private var autoDirectSyncTriggered = false
 
     private val sampleFallback = SampleTenders.build()
 
@@ -95,8 +110,12 @@ class TenderViewModel(
                 .map { remoteTenders ->
                     val validTenders = remoteTenders.filterNot { isJunkTender(it) }
                     if (validTenders.isEmpty()) {
+                        if (!autoDirectSyncTriggered) {
+                            autoDirectSyncTriggered = true
+                            syncLiveFromPhone(silent = true)
+                        }
                         CatalogSnapshot(
-                            tenders = sampleFallback,
+                            tenders = emptyList(),
                             dataSource = TenderDataSource.FallbackSample,
                             isLoading = false,
                             errorMessage = null
@@ -117,12 +136,16 @@ class TenderViewModel(
                     if (firestoreError == null && error is CancellationException) throw error
                     val rootError = firestoreError ?: error
                     Log.w(TAG, "Unable to stream live tenders; using fallback sample data", rootError)
+                    if (!autoDirectSyncTriggered) {
+                        autoDirectSyncTriggered = true
+                        syncLiveFromPhone(silent = true)
+                    }
                     emit(
                         CatalogSnapshot(
-                            tenders = sampleFallback,
+                            tenders = emptyList(),
                             dataSource = TenderDataSource.FallbackSample,
                             isLoading = false,
-                            errorMessage = "Live feed unavailable — showing sample tenders."
+                            errorMessage = "Cloud feed unavailable — syncing directly from your phone network."
                         )
                     )
                 }
@@ -131,7 +154,7 @@ class TenderViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS),
             initialValue = CatalogSnapshot(
-                tenders = sampleFallback,
+                tenders = emptyList(),
                 dataSource = TenderDataSource.FallbackSample,
                 isLoading = true,
                 errorMessage = null
@@ -169,8 +192,49 @@ class TenderViewModel(
             initialValue = emptySet()
         )
 
-    val uiState: StateFlow<TendersUiState> = combine(
+    private data class CatalogCombined(
+        val tenders: List<Tender>,
+        val dataSource: TenderDataSource,
+        val isLoading: Boolean,
+        val errorMessage: String?,
+        val directSync: DirectSyncState
+    )
+
+    private val effectiveCatalogFlow = combine(
         catalogFlow,
+        _directSyncState
+    ) { cloud, direct ->
+        val mergedMap = LinkedHashMap<String, Tender>()
+        for (t in direct.tenders) {
+            if (!isJunkTender(t) && t.effectiveId.isNotBlank()) {
+                mergedMap[t.effectiveId] = t
+            }
+        }
+        for (t in cloud.tenders) {
+            if (!isJunkTender(t) && t.effectiveId.isNotBlank()) {
+                mergedMap[t.effectiveId] = t
+            }
+        }
+        val merged = mergedMap.values.toList()
+        val effectiveSource = when {
+            cloud.dataSource == TenderDataSource.FirestoreLive && cloud.tenders.isNotEmpty() ->
+                TenderDataSource.FirestoreLive
+            direct.tenders.isNotEmpty() ->
+                TenderDataSource.DeviceLive
+            else ->
+                TenderDataSource.FallbackSample
+        }
+        CatalogCombined(
+            tenders = if (merged.isNotEmpty()) merged else sampleFallback,
+            dataSource = effectiveSource,
+            isLoading = cloud.isLoading,
+            errorMessage = if (effectiveSource == TenderDataSource.DeviceLive) null else cloud.errorMessage,
+            directSync = direct
+        )
+    }
+
+    val uiState: StateFlow<TendersUiState> = combine(
+        effectiveCatalogFlow,
         cloudBookmarksFlow,
         guestIdsFlow,
         _filters,
@@ -223,6 +287,9 @@ class TenderViewModel(
             totalActiveCount = totalActive,
             matchingCount = filtered.size,
             closingSoonCount = closingSoon,
+            isDirectSyncing = catalog.directSync.isSyncing,
+            portalStatuses = catalog.directSync.statuses,
+            lastDirectSyncLabel = catalog.directSync.lastSyncedLabel,
             errorBanner = catalog.errorMessage
         )
     }.stateIn(
@@ -268,6 +335,39 @@ class TenderViewModel(
 
     fun refreshTenders() {
         _refreshTick.update { it + 1 }
+        syncLiveFromPhone(silent = false)
+    }
+
+    fun syncLiveFromPhone(silent: Boolean = false) {
+        if (_directSyncState.value.isSyncing) return
+        val hint = _filters.value.searchQuery.trim()
+        _directSyncState.update { it.copy(isSyncing = true) }
+        viewModelScope.launch {
+            val result = try {
+                DirectPortalFetcher.fetchAll(searchHint = hint)
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct phone sync failed", e)
+                _directSyncState.update { it.copy(isSyncing = false) }
+                if (!silent) {
+                    _snackbarMessage.tryEmit("Direct sync failed — open Live tab to browse portals directly.")
+                }
+                return@launch
+            }
+            _directSyncState.value = DirectSyncState(
+                tenders = result.tenders,
+                statuses = result.statuses,
+                isSyncing = false,
+                lastSyncedLabel = result.syncedAtLabel
+            )
+            if (!silent || result.tenders.isNotEmpty()) {
+                val msg = if (result.tenders.isNotEmpty()) {
+                    "Synced ${result.tenders.size} live tender${if (result.tenders.size == 1) "" else "s"} from your phone network"
+                } else {
+                    "Portals required browser view — tap Live tab to browse directly"
+                }
+                _snackbarMessage.tryEmit(msg)
+            }
+        }
     }
 
     fun dismissErrorBanner() {
@@ -309,7 +409,9 @@ class TenderViewModel(
         val uid = _currentUserId.value ?: return
         val guestIds = guestIdsFlow.value
         if (guestIds.isEmpty() || uid.isBlank()) return
-        val tendersToSync = catalogFlow.value.tenders.filter { guestIds.contains(it.effectiveId) }
+        val combinedCandidates = (_directSyncState.value.tenders + catalogFlow.value.tenders + sampleFallback)
+            .distinctBy { it.effectiveId }
+        val tendersToSync = combinedCandidates.filter { guestIds.contains(it.effectiveId) }
         viewModelScope.launch {
             var synced = 0
             for (tender in tendersToSync) {

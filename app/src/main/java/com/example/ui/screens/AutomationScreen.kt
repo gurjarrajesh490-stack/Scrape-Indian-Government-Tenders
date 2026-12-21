@@ -28,9 +28,12 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -47,6 +50,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.live.LivePortal
 import com.example.data.model.TenderDataSource
 import com.example.ui.TendersUiState
 import com.example.util.TenderFormatters
@@ -62,6 +66,8 @@ import com.example.ui.theme.PortalBlueBg
 @Composable
 fun AutomationScreen(
     uiState: TendersUiState,
+    onSyncLivePhone: () -> Unit = {},
+    onOpenLivePortal: (LivePortal) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -95,13 +101,13 @@ fun AutomationScreen(
                         .align(Alignment.Center)
                 ) {
                     Text(
-                        text = "GitHub Actions Automation",
+                        text = "Live Sync Status",
                         style = MaterialTheme.typography.headlineMedium,
                         color = CrispWhite
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Scheduled Python scraper feeding live Firestore tenders every 4 hours",
+                        text = "Direct phone-network sync (no US IP block) & optional Firestore cloud feed",
                         style = MaterialTheme.typography.bodySmall,
                         color = CrispWhite.copy(alpha = 0.80f)
                     )
@@ -149,9 +155,13 @@ fun AutomationScreen(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (uiState.dataSource == TenderDataSource.FirestoreLive) "LIVE DATA" else "AWAITING SEED",
+                                        text = when (uiState.dataSource) {
+                                            TenderDataSource.FirestoreLive -> "FIRESTORE LIVE"
+                                            TenderDataSource.DeviceLive -> "PHONE SYNC LIVE"
+                                            TenderDataSource.FallbackSample -> "SAMPLE DATA"
+                                        },
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (uiState.dataSource == TenderDataSource.FirestoreLive) LiveGreen else PortalBlue,
+                                        color = if (uiState.dataSource.isLive) LiveGreen else PortalBlue,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
@@ -183,39 +193,93 @@ fun AutomationScreen(
                 ) {
                     Column(modifier = Modifier.padding(16.dp)) {
                         Text(
-                            text = "Open Official Live Portals",
+                            text = "Direct Phone-IP Sync & Live Portals",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "If a portal blocks foreign datacenter IPs from auto-sync, open live bids directly in your browser:",
+                            text = buildString {
+                                append("Fetch live GeM, CPPP & Rajasthan bids directly over your Indian network")
+                                uiState.lastDirectSyncLabel?.let { append(" (last sync: $it)") }
+                                append(".")
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Button(
+                            onClick = onSyncLivePhone,
+                            enabled = !uiState.isDirectSyncing,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .height(48.dp)
+                                .testTag("sync_screen_run_phone_sync")
+                        ) {
+                            if (uiState.isDirectSyncing) {
+                                CircularProgressIndicator(
+                                    color = CrispWhite,
+                                    strokeWidth = 2.dp,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Syncing live bids…")
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = "Run direct phone sync",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Sync Live on Phone Now")
+                            }
+                        }
+
+                        if (uiState.portalStatuses.isNotEmpty()) {
+                            Spacer(modifier = Modifier.height(12.dp))
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                uiState.portalStatuses.forEach { st ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = st.portal.label,
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (st.succeeded) "${st.count} live" else st.note,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (st.succeeded) LiveGreen else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         Spacer(modifier = Modifier.height(12.dp))
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            listOf(
-                                "GeM Bids" to "https://bidplus.gem.gov.in/all-bids",
-                                "CPPP Central" to "https://eprocure.gov.in/cppp/latestactivetendersnew/cpppdata",
-                                "eProc Rajasthan" to "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page",
-                                "SPPP Rajasthan" to "https://sppp.rajasthan.gov.in/"
-                            ).forEach { (label, url) ->
+                            LivePortal.entries.forEach { portal ->
                                 OutlinedButton(
-                                    onClick = { TenderFormatters.openExternalUrl(context, url) },
+                                    onClick = { onOpenLivePortal(portal) },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
                                         .height(48.dp)
-                                        .testTag("open_portal_${label.lowercase().replace(" ", "_")}")
+                                        .testTag("open_portal_${portal.id}")
                                 ) {
-                                    Text(label, style = MaterialTheme.typography.labelLarge)
+                                    Text(portal.shortLabel, style = MaterialTheme.typography.labelLarge)
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                        contentDescription = "Open $label",
+                                        contentDescription = "Open ${portal.label} inside Live tab",
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }

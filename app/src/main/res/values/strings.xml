@@ -3,8 +3,9 @@
     <string name="tagline">Live Indian Government Tenders</string>
     <string name="search_city_placeholder">Enter city name (e.g., Jaipur, Kotputli, Alwar, Delhi)…</string>
     <string name="tab_explore">Tenders</string>
+    <string name="tab_live">Live</string>
     <string name="tab_saved">Saved</string>
-    <string name="tab_automation">Updates</string>
+    <string name="tab_automation">Sync</string>
     <string name="continue_with_google">Continue with Google</string>
     <string name="login_subtitle">Sign in once to browse active Indian government tenders, set your budget limit, and sync saved tenders.</string>
     <string name="login_security_note">Secure sign-in powered by Google &amp; Firebase Auth. You can sign out anytime from Saved.</string>
@@ -28,8 +29,9 @@
     <string name="empty_tenders_subtitle">Try clearing your city search or increasing your max tender value / filter limits.</string>
     <string name="empty_saved_title">No saved tenders yet</string>
     <string name="empty_saved_subtitle">Tap the bookmark icon on any tender to track deadlines and download PDFs later.</string>
-    <string name="sample_data_notice">Showing curated sample tenders while Firestore tenders collection is empty.</string>
+    <string name="sample_data_notice">Showing sample tenders until live sync returns bids. Tap Sync Live to fetch on your phone network, or open Live Portals directly.</string>
     <string name="live_data_badge">LIVE FIRESTORE</string>
+    <string name="live_phone_badge">LIVE PHONE SYNC</string>
     <string name="sample_data_badge">SAMPLE DATA</string>
     <string name="guest_sync_title">Sync bookmarks across devices</string>
     <string name="guest_sync_subtitle">Sign in with Google to save tenders to your private cloud account. Guest bookmarks stay on this device.</string>

@@ -36,8 +36,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CurrencyRupee
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Sync
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Badge
@@ -45,6 +47,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -77,6 +80,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.live.LivePortal
 import com.example.data.model.SampleTenders
 import com.example.data.model.Tender
 import com.example.data.model.TenderDataSource
@@ -102,6 +106,8 @@ fun ExploreScreen(
     onUpdateFilters: ((TenderFilters) -> TenderFilters) -> Unit,
     onClearAll: () -> Unit,
     onRefresh: () -> Unit,
+    onSyncLivePhone: () -> Unit = {},
+    onOpenLivePortal: (LivePortal) -> Unit = {},
     onToggleSave: (Tender) -> Unit,
     isSignedIn: Boolean = false,
     onGoogleAccountClick: () -> Unit = {},
@@ -174,7 +180,7 @@ fun ExploreScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 // Live badge
                                 Surface(
-                                    color = if (uiState.dataSource == TenderDataSource.FirestoreLive) {
+                                    color = if (uiState.dataSource.isLive) {
                                         LiveGreen.copy(alpha = 0.25f)
                                     } else {
                                         AmberHighlight.copy(alpha = 0.30f)
@@ -190,7 +196,7 @@ fun ExploreScreen(
                                                 .size(7.dp)
                                                 .clip(CircleShape)
                                                 .background(
-                                                    if (uiState.dataSource == TenderDataSource.FirestoreLive) {
+                                                    if (uiState.dataSource.isLive) {
                                                         LiveGreenBright
                                                     } else {
                                                         Color(0xFFFBBF24)
@@ -199,10 +205,10 @@ fun ExploreScreen(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = if (uiState.dataSource == TenderDataSource.FirestoreLive) {
-                                                stringResource(R.string.live_data_badge)
-                                            } else {
-                                                stringResource(R.string.sample_data_badge)
+                                            text = when (uiState.dataSource) {
+                                                TenderDataSource.FirestoreLive -> stringResource(R.string.live_data_badge)
+                                                TenderDataSource.DeviceLive -> stringResource(R.string.live_phone_badge)
+                                                TenderDataSource.FallbackSample -> stringResource(R.string.sample_data_badge)
                                             },
                                             style = MaterialTheme.typography.labelMedium,
                                             color = CrispWhite,
@@ -428,24 +434,112 @@ fun ExploreScreen(
             }
         }
 
-        // Sample data notice banner (shown ONLY when Firestore collection is empty)
-        if (uiState.dataSource == TenderDataSource.FallbackSample && !uiState.isLoading) {
+        // Smart Direct Phone-IP Live Sync & Official Portals Action Card
+        if (uiState.dataSource == TenderDataSource.FallbackSample && !uiState.isLoading || uiState.isDirectSyncing) {
             item(key = "sample_notice") {
                 Surface(
-                    color = AmberHighlightBg,
-                    border = BorderStroke(1.dp, AmberHighlight.copy(alpha = 0.25f)),
-                    shape = RoundedCornerShape(12.dp),
+                    color = if (uiState.isDirectSyncing) MaterialTheme.colorScheme.surface else AmberHighlightBg,
+                    border = BorderStroke(
+                        1.dp,
+                        if (uiState.isDirectSyncing) MaterialTheme.colorScheme.outline else AmberHighlight.copy(alpha = 0.30f)
+                    ),
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .widthIn(max = 720.dp)
                         .padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
-                    Text(
-                        text = uiState.errorBanner ?: stringResource(R.string.sample_data_notice),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = AmberHighlight,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                    )
+                    Column(modifier = Modifier.padding(12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (uiState.isDirectSyncing) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = LiveGreen
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "Fetching live bids from GeM, CPPP & Rajasthan…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            } else {
+                                Text(
+                                    text = uiState.errorBanner ?: stringResource(R.string.sample_data_notice),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = AmberHighlight
+                                )
+                            }
+                        }
+
+                        if (uiState.portalStatuses.isNotEmpty() && !uiState.isDirectSyncing) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                uiState.portalStatuses.forEach { st ->
+                                    Surface(
+                                        color = if (st.succeeded) LiveGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(
+                                            1.dp,
+                                            if (st.succeeded) LiveGreen.copy(alpha = 0.4f) else AmberHighlight.copy(alpha = 0.25f)
+                                        ),
+                                        modifier = Modifier.clickable { onOpenLivePortal(st.portal) }
+                                    ) {
+                                        Text(
+                                            text = "${st.portal.shortLabel}: ${if (st.succeeded) "${st.count} live" else "Open"}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (st.succeeded) LiveGreen else AmberHighlight,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = onSyncLivePhone,
+                                enabled = !uiState.isDirectSyncing,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("sync_live_phone_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Sync,
+                                    contentDescription = "Sync live bids on phone network",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Sync Live", style = MaterialTheme.typography.labelLarge)
+                            }
+                            Button(
+                                onClick = { onOpenLivePortal(LivePortal.GEM) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("open_live_portals_tab_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Public,
+                                    contentDescription = "Open in-app live portals",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Live Portals", style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
                 }
             }
         }
