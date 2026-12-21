@@ -148,6 +148,16 @@ internal val EXTRACT_PORTAL_TENDERS_SCRIPT = """
           }
           var a = tr.querySelector('a[href]');
           var href = a ? (a.getAttribute('href') || '') : '';
+          var estValue = '';
+          var emd = '';
+          var amtRe = /(?:₹|rs\.?|inr)\s*[0-9][0-9,]*(?:\.[0-9]+)?(?:\s*(?:cr|crore|lakh|lac)s?)?|[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:cr|crore|lakh|lac)s?/i;
+          for (var mIdx = 0; mIdx < texts.length; mIdx++) {
+            var am = texts[mIdx].match(amtRe);
+            if (am) {
+              if (!estValue) estValue = am[0];
+              else if (!emd) emd = am[0];
+            }
+          }
           var key = (refId || title.slice(0, 60)) + '|' + bestDate;
           if (seen[key]) continue;
           seen[key] = true;
@@ -156,7 +166,9 @@ internal val EXTRACT_PORTAL_TENDERS_SCRIPT = """
             dept: dept.slice(0, 180),
             date: bestDate,
             refId: refId,
-            href: href
+            href: href,
+            estValue: estValue,
+            emd: emd
           });
           if (out.length >= 120) break;
         }

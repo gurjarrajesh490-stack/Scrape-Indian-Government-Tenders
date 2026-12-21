@@ -2,6 +2,7 @@ package com.example.data.live
 
 import android.util.Log
 import com.example.data.model.Tender
+import com.example.util.TenderFormatters
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -353,6 +354,9 @@ object DirectPortalFetcher {
                         } else fallbackState
                     )
 
+                    val estVal = parseDoubleSafe(firstJsonString(doc, "b_bid_value", "ba_bid_value", "estimated_value", "b_estimated_value"))
+                        .let { if (it > 0.0) it else TenderFormatters.extractInrAmount(title) }
+                    val emdVal = parseDoubleSafe(firstJsonString(doc, "bd_emd_amount", "emd_amount", "b_emd_amount"))
                     deduped[safeId] = Tender(
                         docId = safeId,
                         tenderId = bidNumber.ifBlank { safeId },
@@ -362,8 +366,8 @@ object DirectPortalFetcher {
                         city = city,
                         state = state,
                         category = inferCategory(title),
-                        estimatedValue = parseDoubleSafe(firstJsonString(doc, "b_bid_value", "estimated_value")),
-                        emdAmount = parseDoubleSafe(firstJsonString(doc, "bd_emd_amount", "emd_amount")),
+                        estimatedValue = estVal,
+                        emdAmount = emdVal,
                         closingDate = closingIso,
                         pdfUrl = pdfUrl
                     )
@@ -625,7 +629,14 @@ object DirectPortalFetcher {
                 val safeId = sanitizeDocId(rawId)
                 if (deduped.containsKey(safeId)) continue
 
-                val resolvedUrl = resolveUrl(baseOrigin, rawHref, portal.url)
+                val resolvedUrl = resolveUrl(baseOrigin, rawHref, portal.homeUrl)
+                val estRaw = obj.optString("estValue").trim()
+                val emdRaw = obj.optString("emd").trim()
+                val estVal = TenderFormatters.extractInrAmount(estRaw)
+                    .let { if (it > 0.0) it else parseDoubleSafe(estRaw).takeIf { v -> v in 100.0..1e13 } ?: 0.0 }
+                    .let { if (it > 0.0) it else TenderFormatters.extractInrAmount(title) }
+                val emdVal = TenderFormatters.extractInrAmount(emdRaw)
+                    .let { if (it > 0.0) it else parseDoubleSafe(emdRaw).takeIf { v -> v in 100.0..1e12 } ?: 0.0 }
                 val (city, state) = inferLocation(
                     text = "$title $dept",
                     defaultCity = if (defaultState == "rajasthan") "rajasthan" else "india",
@@ -640,8 +651,8 @@ object DirectPortalFetcher {
                     city = city,
                     state = state,
                     category = inferCategory(title),
-                    estimatedValue = 0.0,
-                    emdAmount = 0.0,
+                    estimatedValue = estVal,
+                    emdAmount = emdVal,
                     closingDate = closingIso,
                     pdfUrl = resolvedUrl
                 )
@@ -703,6 +714,9 @@ object DirectPortalFetcher {
 
             val rawHref = hrefRegex.find(rowHtml)?.groupValues?.getOrNull(1).orEmpty()
             val resolvedUrl = resolveUrl(baseUrl, rawHref, fallbackUrl)
+            val rowAmounts = cells.map { TenderFormatters.extractInrAmount(it) }.filter { it > 0.0 }
+            val estVal = rowAmounts.maxOrNull() ?: 0.0
+            val emdVal = if (rowAmounts.size >= 2) rowAmounts.minOrNull() ?: 0.0 else 0.0
             val (city, state) = inferLocation(
                 text = "$candidateTitle $dept",
                 defaultCity = if (defaultState == "rajasthan") "rajasthan" else "india",
@@ -718,8 +732,8 @@ object DirectPortalFetcher {
                 city = city,
                 state = state,
                 category = inferCategory(candidateTitle),
-                estimatedValue = 0.0,
-                emdAmount = 0.0,
+                estimatedValue = estVal,
+                emdAmount = emdVal,
                 closingDate = closingIso,
                 pdfUrl = resolvedUrl
             )
@@ -915,13 +929,17 @@ object DirectPortalFetcher {
     private fun resolveUrl(baseUrl: String, href: String, fallback: String): String {
         val h = href.trim()
         if (h.isEmpty() || h.startsWith("javascript:", ignoreCase = true) || h == "#") return fallback
-        if (h.startsWith("https://")) return h
-        if (h.startsWith("http://")) return fallback
-        return try {
-            URL(URL(baseUrl), h).toString().takeIf { it.startsWith("https://") } ?: fallback
-        } catch (_: Exception) {
-            fallback
+        val candidate = when {
+            h.startsWith("https://") -> h
+            h.startsWith("http://") -> return fallback
+            else -> try {
+                URL(URL(baseUrl), h).toString().takeIf { it.startsWith("https://") } ?: return fallback
+            } catch (_: Exception) {
+                return fallback
+            }
         }
+        // NIC session-bound links expire immediately outside the original browser session
+        return if (TenderFormatters.isSessionBoundPortalUrl(candidate)) fallback else candidate
     }
 
     private fun inferLocation(text: String, defaultCity: String, defaultState: String): Pair<String, String> {
@@ -935,10 +953,20 @@ object DirectPortalFetcher {
     private fun inferCategory(title: String): String {
         val lower = title.lowercase(Locale.US)
         return when {
+            lower.contains("transport") || lower.contains("freight") || lower.contains("logistics") ||
+                lower.contains("food grain") || lower.contains("vehicle") -> "Transport"
+            lower.contains("solar") || lower.contains("electric") || lower.contains("transformer") ||
+                lower.contains("cable") || lower.contains("led") -> "Electrical"
+            lower.contains("medical") || lower.contains("hospital") || lower.contains("medicine") ||
+                lower.contains("drug") || lower.contains("diagnostic") || lower.contains("pharma") -> "Medical"
+            lower.contains("computer") || lower.contains("laptop") || lower.contains("printer") ||
+                lower.contains("software") || lower.contains("cctv") || lower.contains("network") -> "IT & Tech"
             lower.contains("road") || lower.contains("civil") || lower.contains("building") ||
-                lower.contains("repair") || lower.contains("construction") || lower.contains("water") -> "Works"
+                lower.contains("repair") || lower.contains("construction") || lower.contains("water") ||
+                lower.contains("pipeline") || lower.contains("bridge") -> "Civil Works"
             lower.contains("service") || lower.contains("manpower") || lower.contains("security") ||
-                lower.contains("housekeeping") || lower.contains("hiring") || lower.contains("maintenance") -> "Services"
+                lower.contains("housekeeping") || lower.contains("hiring") || lower.contains("maintenance") ||
+                lower.contains("consultancy") -> "Services"
             else -> "Supply"
         }
     }

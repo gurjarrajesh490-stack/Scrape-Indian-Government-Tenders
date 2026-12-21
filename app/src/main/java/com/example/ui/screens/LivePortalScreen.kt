@@ -100,6 +100,7 @@ import com.example.data.model.TenderDataSource
 import com.example.data.model.TenderFilters
 import com.example.ui.TendersUiState
 import com.example.ui.components.TenderCard
+import com.example.ui.components.TenderDetailSheet
 import com.example.ui.theme.CrispWhite
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LiveGreen
@@ -107,6 +108,7 @@ import com.example.ui.theme.LiveGreenBg
 import com.example.ui.theme.LiveGreenBright
 import com.example.ui.theme.UrgentRed
 import com.example.util.TenderFormatters
+import kotlinx.coroutines.delay
 import org.json.JSONObject
 import java.util.Locale
 
@@ -146,6 +148,7 @@ fun LivePortalScreen(
     var triedAutoSkipLogin by remember(selectedPortal) { mutableStateOf(false) }
     var appliedFilterStatus by remember(selectedPortal) { mutableStateOf<String?>(null) }
     var extractState by remember(selectedPortal) { mutableStateOf(ExtractState.IDLE) }
+    var detailTender by remember { mutableStateOf<Tender?>(null) }
 
     val portalStatus = remember(uiState.portalStatuses, selectedPortal) {
         uiState.portalStatuses.firstOrNull { it.portal == selectedPortal }
@@ -312,6 +315,17 @@ fun LivePortalScreen(
 
     BackHandler(enabled = viewMode == LiveViewMode.WEBSITE && canGoBack) {
         webViewRef?.goBack()
+    }
+
+    // Hard timeout so eProc Raj / SPPP Raj / eTenders never spin forever
+    LaunchedEffect(selectedPortal, extractState) {
+        if (extractState == ExtractState.SCANNING) {
+            delay(10_000L)
+            if (extractState == ExtractState.SCANNING) {
+                isLoading = false
+                extractState = ExtractState.EMPTY
+            }
+        }
     }
 
     // Automatically load the selected portal in the real Chromium WebView whenever:
@@ -736,9 +750,14 @@ fun LivePortalScreen(
                                 if (request?.isForMainFrame == true) {
                                     val status = errorResponse?.statusCode ?: return
                                     val activePortal = lastLoadedPortal ?: selectedPortal
-                                    if (status == 404 && !triedFallbackHome && activePortal.homeUrl != activePortal.url) {
-                                        triedFallbackHome = true
-                                        view?.loadUrl(activePortal.homeUrl)
+                                    if (status >= 400) {
+                                        if (!triedFallbackHome && activePortal.homeUrl != activePortal.url) {
+                                            triedFallbackHome = true
+                                            view?.loadUrl(activePortal.homeUrl)
+                                        } else {
+                                            isLoading = false
+                                            extractState = ExtractState.EMPTY
+                                        }
                                     }
                                 }
                             }
@@ -1069,7 +1088,14 @@ fun LivePortalScreen(
                                     tender = tender,
                                     isSaved = uiState.savedIds.contains(tender.effectiveId),
                                     onToggleSave = { onToggleSave(tender) },
-                                    onOpenPdf = { TenderFormatters.downloadOrOpenPdf(context, tender.pdfUrl, tender.effectiveId) },
+                                    onCardClick = { detailTender = tender },
+                                    onOpenPdf = {
+                                        if (TenderFormatters.isDirectPdfUrl(tender.pdfUrl)) {
+                                            TenderFormatters.downloadOrOpenPdf(context, tender.pdfUrl, tender.effectiveId)
+                                        } else {
+                                            detailTender = tender
+                                        }
+                                    },
                                     onShare = {
                                         TenderFormatters.shareTender(
                                             context,
@@ -1179,6 +1205,19 @@ fun LivePortalScreen(
                 }
             }
         }
+    }
+
+    detailTender?.let { active ->
+        TenderDetailSheet(
+            tender = active,
+            isSaved = uiState.savedIds.contains(active.effectiveId),
+            onDismiss = { detailTender = null },
+            onToggleSave = { onToggleSave(active) },
+            onOpenOnPortal = { portal ->
+                onSelectPortal(portal)
+                viewMode = LiveViewMode.WEBSITE
+            }
+        )
     }
 }
 

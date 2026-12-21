@@ -92,6 +92,45 @@ object TenderFormatters {
             }
     }
 
+    /** True only for direct no-login PDF endpoints (static .pdf or GeM showbidDocument). */
+    fun isDirectPdfUrl(url: String): Boolean {
+        val safeUrl = url.trim()
+        if (!safeUrl.startsWith("https://")) return false
+        return safeUrl.endsWith(".pdf", ignoreCase = true) ||
+            safeUrl.contains(".pdf?", ignoreCase = true) ||
+            safeUrl.contains("showbidDocument", ignoreCase = true)
+    }
+
+    /** True for NIC GePNIC session-bound links that show "Your session has expired" when opened externally. */
+    fun isSessionBoundPortalUrl(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.US)
+        return lower.contains("session=t") ||
+            lower.contains("directlink") ||
+            lower.contains("&sp=") ||
+            lower.contains("?sp=") ||
+            lower.contains("service=direct")
+    }
+
+    /** Extracts a positive INR value from Indian tender text (e.g. "₹ 15,40,000", "Rs. 12.5 Lakh", "2.4 Cr"). */
+    fun extractInrAmount(raw: String): Double {
+        val text = raw.trim()
+        if (text.isEmpty()) return 0.0
+        val unitRegex = Regex("(?:₹|rs\\.?|inr)?\\s*([0-9][0-9,]*(?:\\.[0-9]+)?)\\s*(crores?|cr\\.?|lakhs?|lacs?|l\\b)", RegexOption.IGNORE_CASE)
+        unitRegex.find(text)?.let { m ->
+            val num = m.groupValues[1].replace(",", "").toDoubleOrNull() ?: return@let
+            val unit = m.groupValues[2].lowercase(Locale.US)
+            val multiplier = if (unit.startsWith("c")) 10_000_000.0 else 100_000.0
+            val total = num * multiplier
+            if (total in 100.0..1e13) return total
+        }
+        val plainRegex = Regex("(?:₹|rs\\.?|inr)\\s*([0-9][0-9,]*(?:\\.[0-9]{1,2})?)", RegexOption.IGNORE_CASE)
+        plainRegex.find(text)?.let { m ->
+            val num = m.groupValues[1].replace(",", "").toDoubleOrNull() ?: return@let
+            if (num in 100.0..1e13) return num
+        }
+        return 0.0
+    }
+
     fun openExternalUrl(context: Context, url: String) {
         val safeUrl = url.trim()
         if (safeUrl.isEmpty() || (!safeUrl.startsWith("https://") && !safeUrl.startsWith("http://"))) {
@@ -108,16 +147,22 @@ object TenderFormatters {
         }
     }
 
-    /** Downloads direct tender PDFs to the public Downloads folder without requiring login, falling back to browser. */
+    /** Downloads direct tender PDFs to Downloads without login; never dumps session-bound NIC links into Chrome. */
     fun downloadOrOpenPdf(context: Context, url: String, tenderIdHint: String = "tender") {
         val safeUrl = url.trim()
+        if (isSessionBoundPortalUrl(safeUrl)) {
+            Toast.makeText(
+                context,
+                "Open via Live portal tab (direct link requires an active portal session)",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
         if (safeUrl.isEmpty() || !safeUrl.startsWith("https://")) {
             openExternalUrl(context, safeUrl)
             return
         }
-        val looksLikePdf = safeUrl.endsWith(".pdf", ignoreCase = true) ||
-            safeUrl.contains("showbidDocument", ignoreCase = true)
-        if (!looksLikePdf) {
+        if (!isDirectPdfUrl(safeUrl)) {
             openExternalUrl(context, safeUrl)
             return
         }
@@ -146,7 +191,7 @@ object TenderFormatters {
             append(title)
             append("\nTender ID: ")
             append(tenderId)
-            if (pdfUrl.isNotBlank()) {
+            if (pdfUrl.isNotBlank() && !isSessionBoundPortalUrl(pdfUrl)) {
                 append("\nDocument: ")
                 append(pdfUrl)
             }

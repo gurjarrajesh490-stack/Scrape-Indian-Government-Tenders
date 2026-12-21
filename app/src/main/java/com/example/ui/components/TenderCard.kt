@@ -3,6 +3,7 @@ package com.example.ui.components
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -68,11 +69,13 @@ fun TenderCard(
     onToggleSave: () -> Unit,
     onOpenPdf: () -> Unit,
     onShare: () -> Unit,
+    onCardClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val daysLeft = TenderFormatters.daysUntilClosing(tender.closingDate)
     val isUrgent = daysLeft != null && daysLeft in 0..3
     val isClosed = daysLeft != null && daysLeft < 0
+    val hasDirectPdf = TenderFormatters.isDirectPdfUrl(tender.pdfUrl)
 
     val cardBorderColor by animateColorAsState(
         targetValue = when {
@@ -85,6 +88,7 @@ fun TenderCard(
     Card(
         modifier = modifier
             .fillMaxWidth()
+            .then(if (onCardClick != null) Modifier.clickable(onClick = onCardClick) else Modifier)
             .testTag("tender_card_${tender.effectiveId}"),
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -230,13 +234,21 @@ fun TenderCard(
             ) {
                 MetricCell(
                     label = "Est. Value",
-                    value = if (tender.estimatedValue > 0.0) TenderFormatters.formatInrCompact(tender.estimatedValue) else "See PDF",
+                    value = when {
+                        tender.estimatedValue > 0.0 -> TenderFormatters.formatInrCompact(tender.estimatedValue)
+                        hasDirectPdf -> "In PDF"
+                        else -> "On Portal"
+                    },
                     valueColor = if (tender.estimatedValue > 0.0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1.1f)
                 )
                 MetricCell(
                     label = "EMD",
-                    value = if (tender.emdAmount > 0.0) TenderFormatters.formatInrCompact(tender.emdAmount) else "See PDF",
+                    value = when {
+                        tender.emdAmount > 0.0 -> TenderFormatters.formatInrCompact(tender.emdAmount)
+                        hasDirectPdf -> "In PDF"
+                        else -> "On Portal"
+                    },
                     valueColor = if (tender.emdAmount > 0.0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
@@ -294,7 +306,7 @@ fun TenderCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = stringResource(R.string.view_pdf),
+                        text = if (hasDirectPdf) stringResource(R.string.view_pdf) else "Details & PDF",
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

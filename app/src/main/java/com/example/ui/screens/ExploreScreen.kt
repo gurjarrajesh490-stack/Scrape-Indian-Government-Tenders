@@ -93,6 +93,7 @@ import com.example.data.model.TenderFilters
 import com.example.ui.TendersUiState
 import com.example.ui.components.FilterSortSheet
 import com.example.ui.components.TenderCard
+import com.example.ui.components.TenderDetailSheet
 import com.example.ui.theme.AmberHighlight
 import com.example.ui.theme.AmberHighlightBg
 import com.example.ui.theme.CrispWhite
@@ -122,6 +123,7 @@ fun ExploreScreen(
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     var showFilterSheet by remember { mutableStateOf(false) }
+    var detailTender by remember { mutableStateOf<Tender?>(null) }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val listState = rememberLazyListState()
@@ -787,7 +789,14 @@ fun ExploreScreen(
                         tender = tender,
                         isSaved = uiState.savedIds.contains(tender.effectiveId),
                         onToggleSave = { onToggleSave(tender) },
-                        onOpenPdf = { TenderFormatters.downloadOrOpenPdf(context, tender.pdfUrl, tender.effectiveId) },
+                        onCardClick = { detailTender = tender },
+                        onOpenPdf = {
+                            if (TenderFormatters.isDirectPdfUrl(tender.pdfUrl)) {
+                                TenderFormatters.downloadOrOpenPdf(context, tender.pdfUrl, tender.effectiveId)
+                            } else {
+                                detailTender = tender
+                            }
+                        },
                         onShare = {
                             TenderFormatters.shareTender(
                                 context,
@@ -852,6 +861,16 @@ fun ExploreScreen(
                 .align(Alignment.TopCenter)
         )
     }
+    }
+
+    detailTender?.let { active ->
+        TenderDetailSheet(
+            tender = active,
+            isSaved = uiState.savedIds.contains(active.effectiveId),
+            onDismiss = { detailTender = null },
+            onToggleSave = { onToggleSave(active) },
+            onOpenOnPortal = { portal -> onOpenLivePortal(portal) }
+        )
     }
 
     if (showFilterSheet) {

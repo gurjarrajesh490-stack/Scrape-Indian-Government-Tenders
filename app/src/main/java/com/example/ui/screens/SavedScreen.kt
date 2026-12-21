@@ -61,6 +61,7 @@ import com.example.data.firebase.signOutUser
 import com.example.data.model.Tender
 import com.example.ui.TendersUiState
 import com.example.ui.components.TenderCard
+import com.example.ui.components.TenderDetailSheet
 import com.example.ui.theme.CrispWhite
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LiveGreen
@@ -83,6 +84,7 @@ fun SavedScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isAuthLoading by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
+    var detailTender by remember { mutableStateOf<Tender?>(null) }
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
@@ -431,7 +433,14 @@ fun SavedScreen(
                         tender = tender,
                         isSaved = true,
                         onToggleSave = { onToggleSave(tender) },
-                        onOpenPdf = { TenderFormatters.downloadOrOpenPdf(context, tender.pdfUrl, tender.effectiveId) },
+                        onCardClick = { detailTender = tender },
+                        onOpenPdf = {
+                            if (TenderFormatters.isDirectPdfUrl(tender.pdfUrl)) {
+                                TenderFormatters.downloadOrOpenPdf(context, tender.pdfUrl, tender.effectiveId)
+                            } else {
+                                detailTender = tender
+                            }
+                        },
                         onShare = {
                             TenderFormatters.shareTender(
                                 context,
@@ -444,5 +453,17 @@ fun SavedScreen(
                 }
             }
         }
+    }
+
+    detailTender?.let { active ->
+        TenderDetailSheet(
+            tender = active,
+            isSaved = true,
+            onDismiss = { detailTender = null },
+            onToggleSave = { onToggleSave(active) },
+            onOpenOnPortal = { portal ->
+                TenderFormatters.openExternalUrl(context, portal.homeUrl)
+            }
+        )
     }
 }
