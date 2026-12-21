@@ -39,29 +39,29 @@ enum class LivePortal(
         id = "cppp",
         label = "CPPP Central",
         shortLabel = "CPPP",
-        url = "https://eprocure.gov.in/epublish/app?page=FrontEndActiveTenders&service=page",
+        url = "https://eprocure.gov.in/epublish/app",
         homeUrl = "https://eprocure.gov.in/cppp/"
     ),
     RAJ_EPROC(
         id = "raj_eproc",
         label = "eProc Rajasthan",
         shortLabel = "eProc Raj",
-        url = "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page",
-        homeUrl = "https://eproc.rajasthan.gov.in/nicgep/app"
+        url = "https://eproc.rajasthan.gov.in/nicgep/app",
+        homeUrl = "https://eproc.rajasthan.gov.in/"
     ),
     RAJ_SPPP(
         id = "raj_sppp",
         label = "SPPP Rajasthan",
         shortLabel = "SPPP Raj",
-        url = "https://sppp.rajasthan.gov.in/bidsearch.php",
-        homeUrl = "https://sppp.rajasthan.gov.in/"
+        url = "https://sppp.rajasthan.gov.in/",
+        homeUrl = "https://sppp.rajasthan.gov.in/bidsearch.php"
     ),
     CENTRAL_ETENDERS(
         id = "etenders",
         label = "Central eProc",
         shortLabel = "eTenders",
-        url = "https://etenders.gov.in/eprocure/app?page=FrontEndLatestActiveTenders&service=page",
-        homeUrl = "https://etenders.gov.in/eprocure/app"
+        url = "https://etenders.gov.in/eprocure/app",
+        homeUrl = "https://etenders.gov.in/"
     )
 }
 
@@ -416,6 +416,7 @@ object DirectPortalFetcher {
         return try {
             var lastCode = 200
             var hadCaptcha = false
+            val combined = LinkedHashMap<String, Tender>()
             for ((warmup, target) in candidates) {
                 if (target != warmup) {
                     executeGet(warmup, cookies)
@@ -432,18 +433,25 @@ object DirectPortalFetcher {
                     html = resp.body,
                     portalName = "CPPP",
                     baseUrl = "https://eprocure.gov.in",
-                    fallbackUrl = target,
+                    fallbackUrl = warmup,
                     defaultState = "central"
                 )
-                if (tenders.isNotEmpty()) {
-                    return tenders to PortalFetchStatus(
-                        portal = LivePortal.CPPP,
-                        count = tenders.size,
-                        note = "Live from phone",
-                        succeeded = true,
-                        totalAvailable = tenders.size
-                    )
+                for (t in tenders) {
+                    if (!combined.containsKey(t.effectiveId)) {
+                        combined[t.effectiveId] = t
+                    }
                 }
+                if (combined.size >= 80) break
+            }
+            if (combined.isNotEmpty()) {
+                val list = combined.values.toList()
+                return list to PortalFetchStatus(
+                    portal = LivePortal.CPPP,
+                    count = list.size,
+                    note = "Live from phone",
+                    succeeded = true,
+                    totalAvailable = list.size
+                )
             }
             val note = when {
                 hadCaptcha -> "Browser check — tap Live"
@@ -695,19 +703,24 @@ object DirectPortalFetcher {
             val candidateTitle = cells
                 .filter { it.length >= 12 && normalizeDateToIso(it) == null }
                 .maxByOrNull { it.length }
+                ?.replace(Regex("^\\d{1,3}\\.\\s*"), "")
+                ?.trim()
                 ?: continue
 
-            if (isJunkText(candidateTitle)) continue
-
-            val dept = cells.lastOrNull {
-                it != candidateTitle && it.length >= 5 && normalizeDateToIso(it) == null &&
-                    !Regex("^\\d{1,4}\\.?$").matches(it)
-            } ?: portalName
-            if (isJunkText(dept)) continue
+            if (candidateTitle.length < 10 || isJunkText(candidateTitle)) continue
 
             val refMatch = cells.firstOrNull {
                 it != candidateTitle && Regex("[A-Z0-9]{2,}[/_-][A-Z0-9/_-]{3,}").containsMatchIn(it)
             }
+            val dept = cells.lastOrNull {
+                it != candidateTitle &&
+                    it != refMatch &&
+                    it.length >= 5 &&
+                    normalizeDateToIso(it) == null &&
+                    !Regex("^\\d{1,4}\\.?$").matches(it) &&
+                    !Regex("^[A-Z0-9/_-]{6,}$").matches(it)
+            } ?: if (portalName == "CPPP") "Central Govt Dept (CPPP)" else portalName
+            if (isJunkText(dept)) continue
             val rawId = refMatch ?: "${portalName.uppercase(Locale.US).replace(" ", "")}_${shaShort(candidateTitle + closingIso)}"
             val safeId = sanitizeDocId(rawId)
             if (deduped.containsKey(safeId)) continue

@@ -130,19 +130,20 @@ internal val EXTRACT_PORTAL_TENDERS_SCRIPT = """
             }
           }
           if (!title || badRe.test(title)) continue;
-          var dept = '';
-          for (var p = texts.length - 1; p >= 0; p--) {
-            var ds = texts[p];
-            if (ds !== title && !dateRe.test(ds) && ds.length >= 5 && !/^\d{1,4}\.?$/.test(ds)) {
-              dept = ds;
-              break;
-            }
-          }
+          title = title.replace(/^\d{1,3}\.\s*/, '').trim();
           var refId = '';
           for (var r = 0; r < texts.length; r++) {
             var rs = texts[r];
             if (rs !== title && refRe.test(rs) && rs.length <= 64) {
               refId = rs;
+              break;
+            }
+          }
+          var dept = '';
+          for (var p = texts.length - 1; p >= 0; p--) {
+            var ds = texts[p];
+            if (ds !== title && ds !== refId && !dateRe.test(ds) && ds.length >= 5 && !/^\d{1,4}\.?$/.test(ds) && !/^[A-Z0-9\/_-]{6,}$/.test(ds)) {
+              dept = ds;
               break;
             }
           }
@@ -178,6 +179,29 @@ internal val EXTRACT_PORTAL_TENDERS_SCRIPT = """
         return JSON.stringify({ status: status, items: out });
       } catch (e) {
         return JSON.stringify({ status: 'error', items: [] });
+      }
+    })();
+""".trimIndent()
+
+internal val DETECT_SESSION_EXPIRED_SCRIPT = """
+    (function() {
+      try {
+        var txt = ((document.body && document.body.innerText) || '').toLowerCase();
+        var expired = txt.indexOf('session in the client area has expired') !== -1 ||
+                      txt.indexOf('session has expired') !== -1 ||
+                      txt.indexOf('click here to re-login') !== -1;
+        if (!expired) return 'ok';
+        var links = Array.prototype.slice.call(document.querySelectorAll('a'));
+        for (var i = 0; i < links.length; i++) {
+          var ltxt = (links[i].innerText || links[i].textContent || '').toLowerCase();
+          if (ltxt.indexOf('re-login') !== -1 || ltxt.indexOf('home') !== -1) {
+            links[i].click();
+            return 'recovered';
+          }
+        }
+        return 'expired';
+      } catch (e) {
+        return 'ok';
       }
     })();
 """.trimIndent()

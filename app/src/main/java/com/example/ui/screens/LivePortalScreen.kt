@@ -147,6 +147,7 @@ fun LivePortalScreen(
     var triedFallbackHome by remember(selectedPortal) { mutableStateOf(false) }
     var triedAutoSkipLogin by remember(selectedPortal) { mutableStateOf(false) }
     var appliedFilterStatus by remember(selectedPortal) { mutableStateOf<String?>(null) }
+    var triedSessionRecovery by remember(selectedPortal) { mutableStateOf(false) }
     var extractState by remember(selectedPortal) { mutableStateOf(ExtractState.IDLE) }
     var detailTender by remember { mutableStateOf<Tender?>(null) }
 
@@ -291,10 +292,12 @@ fun LivePortalScreen(
                     }
                 }
                 else -> {
-                    copyTextToClipboard(context, term)
-                    appliedFilterStatus = "Copied \"$term\" (paste in portal search)"
                     if (showToast) {
+                        copyTextToClipboard(context, term)
+                        appliedFilterStatus = "Copied \"$term\" (paste in portal search)"
                         Toast.makeText(context, "Copied \"$term\" — paste into this portal's search box", Toast.LENGTH_SHORT).show()
+                    } else {
+                        appliedFilterStatus = "Tap Apply to copy \"$term\" for search"
                     }
                 }
             }
@@ -731,13 +734,23 @@ fun LivePortalScreen(
                                 canGoBack = view?.canGoBack() == true
                                 canGoForward = view?.canGoForward() == true
                                 if (view != null && errorMessage == null) {
-                                    view.evaluateJavascript(MOBILE_VIEWPORT_SCRIPT, null)
                                     val activePortal = lastLoadedPortal ?: selectedPortal
-                                    if (activePortal != LivePortal.GEM) {
-                                        runDomExtractor(activePortal, view, attempt = 0)
-                                    }
-                                    if (viewMode == LiveViewMode.WEBSITE && activeSearchTerm.isNotBlank()) {
-                                        applyAppFilterToPage(showToast = false)
+                                    view.evaluateJavascript(MOBILE_VIEWPORT_SCRIPT, null)
+                                    view.evaluateJavascript(DETECT_SESSION_EXPIRED_SCRIPT) { raw ->
+                                        val state = raw?.trim('"').orEmpty()
+                                        if ((state == "expired" || state == "recovered") && !triedSessionRecovery) {
+                                            triedSessionRecovery = true
+                                            if (state == "expired") {
+                                                view.loadUrl(activePortal.homeUrl)
+                                            }
+                                            return@evaluateJavascript
+                                        }
+                                        if (activePortal != LivePortal.GEM) {
+                                            runDomExtractor(activePortal, view, attempt = 0)
+                                        }
+                                        if (viewMode == LiveViewMode.WEBSITE && activeSearchTerm.isNotBlank()) {
+                                            applyAppFilterToPage(showToast = false)
+                                        }
                                     }
                                 }
                             }
