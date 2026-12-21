@@ -308,7 +308,8 @@ private fun IndiaTenderHubApp() {
                             onUpdateFilters = viewModel::updateFilters,
                             onClearAll = viewModel::clearSearchAndFilters,
                             onRefresh = viewModel::refreshTenders,
-                            onSyncLivePhone = { viewModel.syncLiveFromPhone(silent = false) },
+                            onSyncLivePhone = { viewModel.syncLiveFromPhone(silent = false, force = true) },
+                            onLoadMoreLive = viewModel::loadMoreLiveBids,
                             onOpenLivePortal = { portal ->
                                 selectedLivePortal = portal
                                 activeTab = HubTab.LIVE

@@ -107,6 +107,7 @@ fun ExploreScreen(
     onClearAll: () -> Unit,
     onRefresh: () -> Unit,
     onSyncLivePhone: () -> Unit = {},
+    onLoadMoreLive: () -> Unit = {},
     onOpenLivePortal: (LivePortal) -> Unit = {},
     onToggleSave: (Tender) -> Unit,
     isSignedIn: Boolean = false,
@@ -119,8 +120,13 @@ fun ExploreScreen(
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    LazyColumn(
+    Box(
         modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+    LazyColumn(
+        modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
             .testTag("explore_tender_list"),
@@ -313,7 +319,10 @@ fun ExploreScreen(
                                     ),
                                     cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                                    keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
+                                    keyboardActions = KeyboardActions(onSearch = {
+                                        focusManager.clearFocus()
+                                        onSyncLivePhone()
+                                    }),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("city_search_input")
@@ -544,6 +553,41 @@ fun ExploreScreen(
             }
         }
 
+        // Compact live source status strip when DeviceLive succeeded
+        if (uiState.dataSource == TenderDataSource.DeviceLive && uiState.portalStatuses.isNotEmpty() && !uiState.isDirectSyncing) {
+            item(key = "live_source_strip") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 720.dp)
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    uiState.portalStatuses.forEach { st ->
+                        Surface(
+                            color = if (st.succeeded) LiveGreen.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(999.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                if (st.succeeded) LiveGreen.copy(alpha = 0.4f) else MaterialTheme.colorScheme.outline
+                            ),
+                            modifier = Modifier.clickable { onOpenLivePortal(st.portal) }
+                        ) {
+                            Text(
+                                text = "${st.portal.shortLabel}: ${if (st.succeeded) "${st.count} live" else "Open"}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (st.succeeded) LiveGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // Summary KPI strip (Total Active, Matching City, Closing Soon)
         item(key = "summary_strip") {
             Row(
@@ -715,7 +759,59 @@ fun ExploreScreen(
                     )
                 }
             }
+
+            if (uiState.dataSource == TenderDataSource.DeviceLive) {
+                item(key = "load_more_live") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .widthIn(max = 720.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        OutlinedButton(
+                            onClick = onLoadMoreLive,
+                            enabled = !uiState.isLoadingMore && !uiState.isDirectSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("load_more_live_button")
+                        ) {
+                            if (uiState.isLoadingMore) {
+                                CircularProgressIndicator(
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Loading more live bids…")
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = "Load more live GeM bids",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Load More Live Bids")
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+
+    // Solid status-bar scrim so scrolled chips never clash with the system clock/battery icons
+    if (statusBarTop > 0.dp) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(statusBarTop)
+                .background(DeepNavy.copy(alpha = 0.94f))
+                .align(Alignment.TopCenter)
+        )
+    }
     }
 
     if (showFilterSheet) {

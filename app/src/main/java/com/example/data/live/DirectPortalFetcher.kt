@@ -143,7 +143,7 @@ object DirectPortalFetcher {
 
     suspend fun fetchAll(searchHint: String = ""): DirectSyncResult = withContext(Dispatchers.IO) {
         val cleanHint = searchHint.trim().take(40)
-        val gemDeferred = async { fetchGemBids(cleanHint) }
+        val gemDeferred = async { fetchGemBidsPages(searchHint = cleanHint, startPage = 1, pageCount = 3) }
         val cpppDeferred = async { fetchCpppCentral() }
         val rajDeferred = async {
             fetchNicgepPortal(
@@ -187,7 +187,16 @@ object DirectPortalFetcher {
         )
     }
 
-    private fun fetchGemBids(searchHint: String): Pair<List<Tender>, PortalFetchStatus> {
+    suspend fun fetchMoreGemBids(page: Int, searchHint: String = ""): Pair<List<Tender>, PortalFetchStatus> =
+        withContext(Dispatchers.IO) {
+            fetchGemBidsPages(searchHint = searchHint.trim().take(40), startPage = page.coerceAtLeast(1), pageCount = 1)
+        }
+
+    private fun fetchGemBidsPages(
+        searchHint: String,
+        startPage: Int,
+        pageCount: Int
+    ): Pair<List<Tender>, PortalFetchStatus> {
         val cookies = mutableMapOf<String, String>()
         return try {
             val warmup = executeGet(
@@ -204,120 +213,142 @@ object DirectPortalFetcher {
             }
 
             val csrf = extractGemCsrf(warmup.body) ?: cookies["csrf_gem_cookie"].orEmpty()
-            val payloadObj = JSONObject().apply {
-                put("param", JSONObject().apply {
-                    put("searchBid", searchHint)
-                    put("searchType", "fullText")
-                })
-                put("filter", JSONObject().apply {
-                    put("bidStatusType", "ongoing_bids")
-                    put("byType", "all")
-                    put("highBidValue", "")
-                    put("byEndDate", JSONObject().apply {
-                        put("from", "")
-                        put("to", "")
+            val deduped = LinkedHashMap<String, Tender>()
+            var lastApiCode = 200
+
+            for (page in startPage until (startPage + pageCount)) {
+                val payloadObj = JSONObject().apply {
+                    put("param", JSONObject().apply {
+                        put("searchBid", searchHint)
+                        put("searchType", "fullText")
                     })
-                    put("sort", "Bid-End-Date-Oldest")
-                })
-                put("page", 1)
-            }
-
-            val formBody = buildString {
-                append("payload=")
-                append(URLEncoder.encode(payloadObj.toString(), "UTF-8"))
-                if (csrf.isNotBlank()) {
-                    append("&csrf_bd_gem_nk=")
-                    append(URLEncoder.encode(csrf, "UTF-8"))
+                    put("filter", JSONObject().apply {
+                        put("bidStatusType", "ongoing_bids")
+                        put("byType", "all")
+                        put("highBidValue", "")
+                        put("byEndDate", JSONObject().apply {
+                            put("from", "")
+                            put("to", "")
+                        })
+                        put("sort", "Bid-Start-Date-Latest")
+                    })
+                    put("page", page)
                 }
-            }
 
-            val headers = mutableMapOf(
-                "X-Requested-With" to "XMLHttpRequest",
-                "Referer" to LivePortal.GEM.url,
-                "Origin" to "https://bidplus.gem.gov.in",
-                "Accept" to "application/json, text/javascript, */*; q=0.01"
-            )
-            if (csrf.isNotBlank()) {
-                headers["csrf_bd_gem_nk"] = csrf
-            }
-
-            val apiResp = executePostForm(
-                urlStr = "https://bidplus.gem.gov.in/all-bids-data",
-                body = formBody,
-                cookies = cookies,
-                extraHeaders = headers
-            )
-
-            if (apiResp.code !in 200..299 || !apiResp.body.trimStart().startsWith("{")) {
-                return emptyList<Tender>() to PortalFetchStatus(
-                    portal = LivePortal.GEM,
-                    count = 0,
-                    note = "HTTP ${apiResp.code} — open Live tab",
-                    succeeded = false
-                )
-            }
-
-            val root = JSONObject(apiResp.body)
-            val docs = root.optJSONObject("response")
-                ?.optJSONObject("response")
-                ?.optJSONArray("docs")
-                ?: root.optJSONObject("response")?.optJSONArray("docs")
-                ?: JSONArray()
-
-            val tenders = mutableListOf<Tender>()
-            for (i in 0 until docs.length().coerceAtMost(25)) {
-                val doc = docs.optJSONObject(i) ?: continue
-                val bidNumber = firstJsonString(doc, "b_bid_number", "bid_number")
-                val bidId = firstJsonString(doc, "b_id", "id")
-                val categoryName = firstJsonString(doc, "b_category_name", "b_sub_category_name")
-                    .ifBlank { "GeM Active Bid" }
-                val deptName = firstJsonString(
-                    doc,
-                    "ba_official_details_deptName",
-                    "ba_official_details_minName",
-                    "ministry_name"
-                ).ifBlank { "Government Department (GeM)" }
-                val endDateRaw = firstJsonString(doc, "final_end_date_sort", "b_bid_end_date")
-                val closingIso = normalizeDateToIso(endDateRaw) ?: continue
-                val qty = firstJsonString(doc, "b_total_quantity")
-                val title = buildString {
-                    append(categoryName)
-                    if (qty.isNotBlank() && qty != "0") {
-                        append(" (Qty: ")
-                        append(qty)
-                        append(")")
+                val formBody = buildString {
+                    append("payload=")
+                    append(URLEncoder.encode(payloadObj.toString(), "UTF-8"))
+                    if (csrf.isNotBlank()) {
+                        append("&csrf_bd_gem_nk=")
+                        append(URLEncoder.encode(csrf, "UTF-8"))
                     }
-                }.take(240)
-                if (isJunkText("$title $deptName")) continue
-
-                val safeId = sanitizeDocId(if (bidNumber.isNotBlank()) bidNumber else "GEM_${bidId.ifBlank { i.toString() }}")
-                val pdfUrl = if (bidId.isNotBlank()) {
-                    "https://bidplus.gem.gov.in/showbidDocument/$bidId"
-                } else {
-                    LivePortal.GEM.url
                 }
-                val (city, state) = inferLocation("$title $deptName", defaultCity = "india", defaultState = "central")
 
-                tenders += Tender(
-                    docId = safeId,
-                    tenderId = bidNumber.ifBlank { safeId },
-                    title = title,
-                    department = deptName.take(180),
-                    sourcePortal = "GeM",
-                    city = city,
-                    state = state,
-                    category = inferCategory(title),
-                    estimatedValue = parseDoubleSafe(firstJsonString(doc, "b_bid_value", "estimated_value")),
-                    emdAmount = parseDoubleSafe(firstJsonString(doc, "bd_emd_amount", "emd_amount")),
-                    closingDate = closingIso,
-                    pdfUrl = pdfUrl
+                val headers = mutableMapOf(
+                    "X-Requested-With" to "XMLHttpRequest",
+                    "Referer" to LivePortal.GEM.url,
+                    "Origin" to "https://bidplus.gem.gov.in",
+                    "Accept" to "application/json, text/javascript, */*; q=0.01"
                 )
+                if (csrf.isNotBlank()) {
+                    headers["csrf_bd_gem_nk"] = csrf
+                }
+
+                val apiResp = executePostForm(
+                    urlStr = "https://bidplus.gem.gov.in/all-bids-data",
+                    body = formBody,
+                    cookies = cookies,
+                    extraHeaders = headers
+                )
+                lastApiCode = apiResp.code
+
+                if (apiResp.code !in 200..299 || !apiResp.body.trimStart().startsWith("{")) {
+                    break
+                }
+
+                val root = JSONObject(apiResp.body)
+                val docs = root.optJSONObject("response")
+                    ?.optJSONObject("response")
+                    ?.optJSONArray("docs")
+                    ?: root.optJSONObject("response")?.optJSONArray("docs")
+                    ?: JSONArray()
+
+                if (docs.length() == 0) break
+
+                for (i in 0 until docs.length()) {
+                    val doc = docs.optJSONObject(i) ?: continue
+                    val bidNumber = firstJsonString(doc, "b_bid_number", "bid_number")
+                    val bidId = firstJsonString(doc, "b_id", "id")
+                    val categoryName = firstJsonString(doc, "b_category_name", "b_sub_category_name")
+                        .ifBlank { "GeM Active Bid" }
+                    val deptName = firstJsonString(
+                        doc,
+                        "ba_official_details_deptName",
+                        "ba_official_details_minName",
+                        "ministry_name"
+                    ).ifBlank { "Government Department (GeM)" }
+                    val ministryName = firstJsonString(doc, "ba_official_details_minName")
+                    val endDateRaw = firstJsonString(doc, "final_end_date_sort", "b_bid_end_date")
+                    val closingIso = normalizeDateToIso(endDateRaw) ?: continue
+                    val qty = firstJsonString(doc, "b_total_quantity")
+                    val title = buildString {
+                        append(categoryName)
+                        if (qty.isNotBlank() && qty != "0") {
+                            append(" (Qty: ")
+                            append(qty)
+                            append(")")
+                        }
+                    }.take(240)
+                    if (isJunkText("$title $deptName")) continue
+
+                    val safeId = sanitizeDocId(if (bidNumber.isNotBlank()) bidNumber else "GEM_${bidId.ifBlank { "${page}_$i" }}")
+                    val pdfUrl = if (bidId.isNotBlank()) {
+                        "https://bidplus.gem.gov.in/showbidDocument/$bidId"
+                    } else {
+                        LivePortal.GEM.url
+                    }
+
+                    val fallbackState = when {
+                        ministryName.isNotBlank() && !ministryName.equals("NA", ignoreCase = true) -> {
+                            ministryName.replace("Ministry of ", "", ignoreCase = true).take(24).trim().lowercase(Locale.US)
+                        }
+                        else -> "central"
+                    }
+                    val (city, state) = inferLocation(
+                        text = "$title $deptName $ministryName $searchHint",
+                        defaultCity = if (searchHint.isNotBlank()) searchHint.lowercase(Locale.US) else "india",
+                        defaultState = if (searchHint.isNotBlank()) {
+                            inferLocation(searchHint, "", "central").second
+                        } else fallbackState
+                    )
+
+                    deduped[safeId] = Tender(
+                        docId = safeId,
+                        tenderId = bidNumber.ifBlank { safeId },
+                        title = title,
+                        department = deptName.take(180),
+                        sourcePortal = "GeM",
+                        city = city,
+                        state = state,
+                        category = inferCategory(title),
+                        estimatedValue = parseDoubleSafe(firstJsonString(doc, "b_bid_value", "estimated_value")),
+                        emdAmount = parseDoubleSafe(firstJsonString(doc, "bd_emd_amount", "emd_amount")),
+                        closingDate = closingIso,
+                        pdfUrl = pdfUrl
+                    )
+                }
             }
 
-            if (tenders.isNotEmpty()) {
-                tenders to PortalFetchStatus(LivePortal.GEM, tenders.size, "Live from phone", true)
+            val list = deduped.values.toList()
+            if (list.isNotEmpty()) {
+                list to PortalFetchStatus(LivePortal.GEM, list.size, "Live from phone", true)
             } else {
-                emptyList<Tender>() to PortalFetchStatus(LivePortal.GEM, 0, "0 bids — open Live tab", false)
+                emptyList<Tender>() to PortalFetchStatus(
+                    LivePortal.GEM,
+                    0,
+                    if (lastApiCode !in 200..299) "HTTP $lastApiCode — open Live tab" else "0 bids — try Any / clear search",
+                    false
+                )
             }
         } catch (e: Exception) {
             Log.w(TAG, "GeM direct fetch failed", e)

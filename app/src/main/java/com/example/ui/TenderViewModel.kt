@@ -50,6 +50,8 @@ data class TendersUiState(
     val matchingCount: Int = 0,
     val closingSoonCount: Int = 0,
     val isDirectSyncing: Boolean = false,
+    val isLoadingMore: Boolean = false,
+    val gemPagesLoaded: Int = 0,
     val portalStatuses: List<PortalFetchStatus> = emptyList(),
     val lastDirectSyncLabel: String? = null,
     val errorBanner: String? = null
@@ -74,6 +76,8 @@ class TenderViewModel(
         val tenders: List<Tender> = emptyList(),
         val statuses: List<PortalFetchStatus> = emptyList(),
         val isSyncing: Boolean = false,
+        val isLoadingMore: Boolean = false,
+        val gemPagesLoaded: Int = 0,
         val lastSyncedLabel: String? = null
     )
 
@@ -288,6 +292,8 @@ class TenderViewModel(
             matchingCount = filtered.size,
             closingSoonCount = closingSoon,
             isDirectSyncing = catalog.directSync.isSyncing,
+            isLoadingMore = catalog.directSync.isLoadingMore,
+            gemPagesLoaded = catalog.directSync.gemPagesLoaded,
             portalStatuses = catalog.directSync.statuses,
             lastDirectSyncLabel = catalog.directSync.lastSyncedLabel,
             errorBanner = catalog.errorMessage
@@ -306,6 +312,7 @@ class TenderViewModel(
         val current = _filters.value.searchQuery.trim()
         val next = if (current.equals(city, ignoreCase = true)) "" else city
         _filters.update { it.copy(searchQuery = next) }
+        syncLiveFromPhone(silent = false, force = true)
     }
 
     fun updateFilters(transform: (TenderFilters) -> TenderFilters) {
@@ -327,21 +334,25 @@ class TenderViewModel(
     }
 
     fun clearSearchAndFilters() {
+        val hadQuery = _filters.value.searchQuery.isNotBlank()
         _filters.value = TenderFilters()
         viewModelScope.launch {
             guestBookmarksStore.setMaxTenderValueLimit(null)
+        }
+        if (hadQuery) {
+            syncLiveFromPhone(silent = true, force = true)
         }
     }
 
     fun refreshTenders() {
         _refreshTick.update { it + 1 }
-        syncLiveFromPhone(silent = false)
+        syncLiveFromPhone(silent = false, force = true)
     }
 
-    fun syncLiveFromPhone(silent: Boolean = false) {
-        if (_directSyncState.value.isSyncing) return
+    fun syncLiveFromPhone(silent: Boolean = false, force: Boolean = false) {
+        if (_directSyncState.value.isSyncing && !force) return
         val hint = _filters.value.searchQuery.trim()
-        _directSyncState.update { it.copy(isSyncing = true) }
+        _directSyncState.update { it.copy(isSyncing = true, isLoadingMore = false) }
         viewModelScope.launch {
             val result = try {
                 DirectPortalFetcher.fetchAll(searchHint = hint)
@@ -353,20 +364,71 @@ class TenderViewModel(
                 }
                 return@launch
             }
+            val gemCount = result.statuses.firstOrNull { it.portal == com.example.data.live.LivePortal.GEM }?.count ?: 0
             _directSyncState.value = DirectSyncState(
                 tenders = result.tenders,
                 statuses = result.statuses,
                 isSyncing = false,
+                isLoadingMore = false,
+                gemPagesLoaded = if (gemCount > 0) 3 else 0,
                 lastSyncedLabel = result.syncedAtLabel
             )
             if (!silent || result.tenders.isNotEmpty()) {
                 val msg = if (result.tenders.isNotEmpty()) {
-                    "Synced ${result.tenders.size} live tender${if (result.tenders.size == 1) "" else "s"} from your phone network"
+                    if (hint.isNotBlank()) {
+                        "Loaded ${result.tenders.size} live bid${if (result.tenders.size == 1) "" else "s"} for \"$hint\""
+                    } else {
+                        "Loaded ${result.tenders.size} live tender${if (result.tenders.size == 1) "" else "s"} from your phone"
+                    }
                 } else {
-                    "Portals required browser view — tap Live tab to browse directly"
+                    if (hint.isNotBlank()) {
+                        "0 live bids found for \"$hint\" — try Live tab or clear search"
+                    } else {
+                        "Portals required browser view — tap Live tab to browse directly"
+                    }
                 }
                 _snackbarMessage.tryEmit(msg)
             }
+        }
+    }
+
+    fun loadMoreLiveBids() {
+        val current = _directSyncState.value
+        if (current.isSyncing || current.isLoadingMore) return
+        val nextPage = (current.gemPagesLoaded + 1).coerceAtLeast(1)
+        val hint = _filters.value.searchQuery.trim()
+        _directSyncState.update { it.copy(isLoadingMore = true) }
+        viewModelScope.launch {
+            val (newTenders, gemStatus) = try {
+                DirectPortalFetcher.fetchMoreGemBids(page = nextPage, searchHint = hint)
+            } catch (e: Exception) {
+                Log.w(TAG, "Load more GeM bids failed", e)
+                _directSyncState.update { it.copy(isLoadingMore = false) }
+                _snackbarMessage.tryEmit("Could not load more bids right now.")
+                return@launch
+            }
+            val mergedMap = LinkedHashMap<String, Tender>()
+            for (t in _directSyncState.value.tenders) mergedMap[t.effectiveId] = t
+            for (t in newTenders) mergedMap[t.effectiveId] = t
+            val mergedList = mergedMap.values.toList()
+            val addedCount = mergedList.size - _directSyncState.value.tenders.size
+            val updatedStatuses = _directSyncState.value.statuses.map { st ->
+                if (st.portal == com.example.data.live.LivePortal.GEM) {
+                    gemStatus.copy(count = mergedList.count { it.sourcePortal == "GeM" }, succeeded = true)
+                } else st
+            }
+            _directSyncState.update {
+                it.copy(
+                    tenders = mergedList,
+                    statuses = updatedStatuses,
+                    isLoadingMore = false,
+                    gemPagesLoaded = nextPage
+                )
+            }
+            _snackbarMessage.tryEmit(
+                if (addedCount > 0) "Added $addedCount more live GeM bid${if (addedCount == 1) "" else "s"}"
+                else "No more new bids on page $nextPage"
+            )
         }
     }
 
@@ -463,6 +525,7 @@ class TenderViewModel(
             }
 
             val matchesMaxValue = filters.maxValueInr == null ||
+                tender.estimatedValue <= 0.0 ||
                 tender.estimatedValue <= filters.maxValueInr
 
             matchesQuery && matchesState && matchesPortal && matchesCategory && matchesClosingWindow && matchesMaxValue

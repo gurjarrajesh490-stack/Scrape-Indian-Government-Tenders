@@ -230,14 +230,14 @@ fun TenderCard(
             ) {
                 MetricCell(
                     label = "Est. Value",
-                    value = TenderFormatters.formatInrCompact(tender.estimatedValue),
-                    valueColor = MaterialTheme.colorScheme.onSurface,
+                    value = if (tender.estimatedValue > 0.0) TenderFormatters.formatInrCompact(tender.estimatedValue) else "See PDF",
+                    valueColor = if (tender.estimatedValue > 0.0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1.1f)
                 )
                 MetricCell(
                     label = "EMD",
-                    value = TenderFormatters.formatInrCompact(tender.emdAmount),
-                    valueColor = MaterialTheme.colorScheme.onSurface,
+                    value = if (tender.emdAmount > 0.0) TenderFormatters.formatInrCompact(tender.emdAmount) else "See PDF",
+                    valueColor = if (tender.emdAmount > 0.0) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.weight(1f)
                 )
                 Column(modifier = Modifier.weight(1.1f), horizontalAlignment = Alignment.End) {
