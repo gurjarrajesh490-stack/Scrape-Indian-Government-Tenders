@@ -369,22 +369,46 @@ class TenderViewModel(
                 }
                 return@launch
             }
-            val gemCount = result.statuses.firstOrNull { it.portal == com.example.data.live.LivePortal.GEM }?.count ?: 0
+            val prevTenders = _directSyncState.value.tenders
+            val prevStatuses = _directSyncState.value.statuses
+            val freshByPortal = result.statuses.associate { it.portal to it.count }
+            val preservedTenders = prevTenders.filter { t ->
+                val portal = detectPortal(t.sourcePortal) ?: return@filter false
+                portal != com.example.data.live.LivePortal.GEM && (freshByPortal[portal] ?: 0) == 0
+            }
+            val mergedMap = LinkedHashMap<String, Tender>()
+            for (t in result.tenders) mergedMap[t.effectiveId] = t
+            for (t in preservedTenders) {
+                if (!mergedMap.containsKey(t.effectiveId)) mergedMap[t.effectiveId] = t
+            }
+            val mergedTenders = mergedMap.values.toList()
+            val mergedStatuses = result.statuses.map { st ->
+                val prev = prevStatuses.firstOrNull { it.portal == st.portal }
+                if (!st.succeeded && st.portal != com.example.data.live.LivePortal.GEM && prev != null && prev.succeeded && prev.count > 0) {
+                    prev
+                } else st
+            }
+            val gemCount = mergedStatuses.firstOrNull { it.portal == com.example.data.live.LivePortal.GEM }?.count ?: 0
+            val totalServer = maxOf(
+                result.totalServerCount,
+                mergedStatuses.sumOf { maxOf(it.totalAvailable, it.count) },
+                mergedTenders.size
+            )
             _directSyncState.value = DirectSyncState(
-                tenders = result.tenders,
-                statuses = result.statuses,
-                totalServerAvailable = result.totalServerCount,
+                tenders = mergedTenders,
+                statuses = mergedStatuses,
+                totalServerAvailable = totalServer,
                 isSyncing = false,
                 isLoadingMore = false,
                 gemPagesLoaded = if (gemCount > 0) 5 else 0,
                 lastSyncedLabel = result.syncedAtLabel
             )
-            if (!silent || result.tenders.isNotEmpty()) {
-                val msg = if (result.tenders.isNotEmpty()) {
+            if (!silent || mergedTenders.isNotEmpty()) {
+                val msg = if (mergedTenders.isNotEmpty()) {
                     if (hint.isNotBlank()) {
-                        "Loaded ${result.tenders.size} of ${result.totalServerCount} live bids for \"$hint\""
+                        "Loaded ${mergedTenders.size} of $totalServer live bids for \"$hint\""
                     } else {
-                        "Loaded ${result.tenders.size} of ${result.totalServerCount} live tenders"
+                        "Loaded ${mergedTenders.size} of $totalServer live tenders"
                     }
                 } else {
                     if (hint.isNotBlank()) {
@@ -450,6 +474,62 @@ class TenderViewModel(
                 _snackbarMessage.tryEmit("Added $addedCount more live bids (${mergedList.size} loaded)")
             }
         }
+    }
+
+    fun mergeExtractedPortalTenders(
+        portal: com.example.data.live.LivePortal,
+        tenders: List<Tender>,
+        note: String = "Live via browser"
+    ) {
+        if (tenders.isEmpty()) return
+        val current = _directSyncState.value
+        val mergedMap = LinkedHashMap<String, Tender>()
+        for (t in current.tenders) mergedMap[t.effectiveId] = t
+        for (t in tenders) {
+            if (!isJunkTender(t) && t.effectiveId.isNotBlank()) {
+                mergedMap[t.effectiveId] = t
+            }
+        }
+        val mergedList = mergedMap.values.toList()
+        val portalCount = mergedList.count { t ->
+            val src = t.sourcePortal.lowercase()
+            when (portal) {
+                com.example.data.live.LivePortal.GEM -> src.contains("gem")
+                com.example.data.live.LivePortal.CPPP -> src.contains("cppp")
+                com.example.data.live.LivePortal.RAJ_EPROC -> src.contains("eproc rajasthan") || (src.contains("rajasthan") && !src.contains("sppp"))
+                com.example.data.live.LivePortal.RAJ_SPPP -> src.contains("sppp")
+                com.example.data.live.LivePortal.CENTRAL_ETENDERS -> src.contains("central eproc") || src.contains("etender")
+            }
+        }
+        val hasExisting = current.statuses.any { it.portal == portal }
+        val updatedStatus = PortalFetchStatus(
+            portal = portal,
+            count = portalCount,
+            note = note,
+            succeeded = true,
+            totalAvailable = maxOf(
+                current.statuses.firstOrNull { it.portal == portal }?.totalAvailable ?: 0,
+                portalCount
+            )
+        )
+        val updatedStatuses = if (hasExisting) {
+            current.statuses.map { if (it.portal == portal) updatedStatus else it }
+        } else {
+            current.statuses + updatedStatus
+        }
+        val updatedTotal = maxOf(
+            current.totalServerAvailable,
+            updatedStatuses.sumOf { maxOf(it.totalAvailable, it.count) },
+            mergedList.size
+        )
+        _directSyncState.update {
+            it.copy(
+                tenders = mergedList,
+                statuses = updatedStatuses,
+                totalServerAvailable = updatedTotal
+            )
+        }
+        _snackbarMessage.tryEmit("Loaded ${tenders.size} live ${portal.shortLabel} tenders")
     }
 
     fun dismissErrorBanner() {
@@ -558,6 +638,18 @@ class TenderViewModel(
             }
             SortOption.HIGHEST_VALUE -> filtered.sortedByDescending { it.estimatedValue }
             SortOption.NEWEST_FIRST -> filtered.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
+        }
+    }
+
+    private fun detectPortal(sourcePortal: String): com.example.data.live.LivePortal? {
+        val src = sourcePortal.lowercase()
+        return when {
+            src.contains("gem") -> com.example.data.live.LivePortal.GEM
+            src.contains("cppp") -> com.example.data.live.LivePortal.CPPP
+            src.contains("sppp") -> com.example.data.live.LivePortal.RAJ_SPPP
+            src.contains("eproc rajasthan") || src.contains("rajasthan") -> com.example.data.live.LivePortal.RAJ_EPROC
+            src.contains("central eproc") || src.contains("etender") -> com.example.data.live.LivePortal.CENTRAL_ETENDERS
+            else -> null
         }
     }
 

@@ -304,7 +304,9 @@ private fun IndiaTenderHubApp() {
                             onSelectPortal = { selectedLivePortal = it },
                             onToggleSave = viewModel::toggleBookmark,
                             onSyncLivePhone = { viewModel.syncLiveFromPhone(silent = false, force = true) },
-                            onLoadMoreLive = viewModel::loadMoreLiveBids
+                            onLoadMoreLive = viewModel::loadMoreLiveBids,
+                            onExtractedTenders = viewModel::mergeExtractedPortalTenders,
+                            onClearSearch = viewModel::clearSearchAndFilters
                         )
 
                         HubTab.SAVED -> SavedScreen(

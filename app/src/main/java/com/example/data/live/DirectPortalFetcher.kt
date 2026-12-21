@@ -38,28 +38,28 @@ enum class LivePortal(
         id = "cppp",
         label = "CPPP Central",
         shortLabel = "CPPP",
-        url = "https://eprocure.gov.in/eprocure/app",
+        url = "https://eprocure.gov.in/epublish/app?page=FrontEndActiveTenders&service=page",
         homeUrl = "https://eprocure.gov.in/cppp/"
     ),
     RAJ_EPROC(
         id = "raj_eproc",
         label = "eProc Rajasthan",
         shortLabel = "eProc Raj",
-        url = "https://eproc.rajasthan.gov.in/nicgep/app",
-        homeUrl = "https://eproc.rajasthan.gov.in/"
+        url = "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page",
+        homeUrl = "https://eproc.rajasthan.gov.in/nicgep/app"
     ),
     RAJ_SPPP(
         id = "raj_sppp",
         label = "SPPP Rajasthan",
         shortLabel = "SPPP Raj",
-        url = "https://sppp.rajasthan.gov.in/",
+        url = "https://sppp.rajasthan.gov.in/bidsearch.php",
         homeUrl = "https://sppp.rajasthan.gov.in/"
     ),
     CENTRAL_ETENDERS(
         id = "etenders",
         label = "Central eProc",
         shortLabel = "eTenders",
-        url = "https://etenders.gov.in/eprocure/app",
+        url = "https://etenders.gov.in/eprocure/app?page=FrontEndLatestActiveTenders&service=page",
         homeUrl = "https://etenders.gov.in/eprocure/app"
     )
 }
@@ -403,79 +403,116 @@ object DirectPortalFetcher {
 
     private fun fetchCpppCentral(): Pair<List<Tender>, PortalFetchStatus> {
         val cookies = mutableMapOf<String, String>()
+        val candidates = listOf(
+            "https://eprocure.gov.in/epublish/app" to "https://eprocure.gov.in/epublish/app?page=FrontEndActiveTenders&service=page",
+            "https://eprocure.gov.in/eprocure/app" to "https://eprocure.gov.in/eprocure/app?page=FrontEndLatestActiveTenders&service=page",
+            "https://eprocure.gov.in/eprocure/app" to "https://eprocure.gov.in/eprocure/app",
+            "https://eprocure.gov.in/epublish/app" to "https://eprocure.gov.in/epublish/app"
+        )
         return try {
-            executeGet("https://eprocure.gov.in/eprocure/app", cookies)
-            val resp = executeGet(
-                urlStr = "https://eprocure.gov.in/eprocure/app?page=FrontEndActiveTenders&service=page",
-                cookies = cookies,
-                extraHeaders = mapOf("Referer" to "https://eprocure.gov.in/eprocure/app")
-            )
-            if (resp.code !in 200..299) {
-                return emptyList<Tender>() to PortalFetchStatus(
-                    LivePortal.CPPP,
-                    0,
-                    "HTTP ${resp.code} — open Live tab",
-                    false
+            var lastCode = 200
+            var hadCaptcha = false
+            for ((warmup, target) in candidates) {
+                if (target != warmup) {
+                    executeGet(warmup, cookies)
+                }
+                val resp = executeGet(
+                    urlStr = target,
+                    cookies = cookies,
+                    extraHeaders = mapOf("Referer" to warmup)
                 )
+                lastCode = resp.code
+                if (resp.code !in 200..299) continue
+                if (looksLikeCaptchaBlock(resp.body)) hadCaptcha = true
+                val tenders = parseHtmlTenderTable(
+                    html = resp.body,
+                    portalName = "CPPP",
+                    baseUrl = "https://eprocure.gov.in",
+                    fallbackUrl = target,
+                    defaultState = "central"
+                )
+                if (tenders.isNotEmpty()) {
+                    return tenders to PortalFetchStatus(
+                        portal = LivePortal.CPPP,
+                        count = tenders.size,
+                        note = "Live from phone",
+                        succeeded = true,
+                        totalAvailable = tenders.size
+                    )
+                }
             }
-            val tenders = parseHtmlTenderTable(
-                html = resp.body,
-                portalName = "CPPP",
-                baseUrl = "https://eprocure.gov.in",
-                fallbackUrl = LivePortal.CPPP.url,
-                defaultState = "central"
+            val note = when {
+                hadCaptcha -> "Browser check — tap Live"
+                lastCode !in 200..299 -> "HTTP $lastCode — tap Live"
+                else -> "JS load — tap Live"
+            }
+            emptyList<Tender>() to PortalFetchStatus(
+                portal = LivePortal.CPPP,
+                count = 0,
+                note = note,
+                succeeded = false,
+                totalAvailable = 0
             )
-            if (tenders.isNotEmpty()) {
-                tenders to PortalFetchStatus(LivePortal.CPPP, tenders.size, "Live from phone", true)
-            } else {
-                emptyList<Tender>() to PortalFetchStatus(LivePortal.CPPP, 0, "Open Live tab", false)
-            }
         } catch (e: Exception) {
             Log.w(TAG, "CPPP direct fetch failed", e)
-            emptyList<Tender>() to PortalFetchStatus(LivePortal.CPPP, 0, conciseError(e), false)
+            emptyList<Tender>() to PortalFetchStatus(
+                portal = LivePortal.CPPP,
+                count = 0,
+                note = conciseError(e),
+                succeeded = false,
+                totalAvailable = 0
+            )
         }
     }
 
     private fun fetchSpppRajasthan(): Pair<List<Tender>, PortalFetchStatus> {
         val cookies = mutableMapOf<String, String>()
+        val urls = listOf(
+            "https://sppp.rajasthan.gov.in/bidsearch.php",
+            "https://sppp.rajasthan.gov.in/bidlist.php",
+            "https://sppp.rajasthan.gov.in/"
+        )
         return try {
-            val resp = executeGet(
-                urlStr = LivePortal.RAJ_SPPP.url,
-                cookies = cookies
-            )
-            if (resp.code !in 200..299) {
-                return emptyList<Tender>() to PortalFetchStatus(
-                    portal = LivePortal.RAJ_SPPP,
-                    count = 0,
-                    note = "HTTP ${resp.code} — open Live tab",
-                    succeeded = false,
-                    totalAvailable = 0
+            var lastCode = 200
+            var hadCaptcha = false
+            for (url in urls) {
+                val resp = executeGet(
+                    urlStr = url,
+                    cookies = cookies,
+                    extraHeaders = mapOf("Referer" to "https://sppp.rajasthan.gov.in/")
                 )
+                lastCode = resp.code
+                if (resp.code !in 200..299) continue
+                if (looksLikeCaptchaBlock(resp.body)) hadCaptcha = true
+                val tenders = parseHtmlTenderTable(
+                    html = resp.body,
+                    portalName = LivePortal.RAJ_SPPP.label,
+                    baseUrl = "https://sppp.rajasthan.gov.in",
+                    fallbackUrl = url,
+                    defaultState = "rajasthan"
+                )
+                if (tenders.isNotEmpty()) {
+                    return tenders to PortalFetchStatus(
+                        portal = LivePortal.RAJ_SPPP,
+                        count = tenders.size,
+                        note = "Live from phone",
+                        succeeded = true,
+                        totalAvailable = tenders.size
+                    )
+                }
             }
-            val tenders = parseHtmlTenderTable(
-                html = resp.body,
-                portalName = LivePortal.RAJ_SPPP.label,
-                baseUrl = "https://sppp.rajasthan.gov.in",
-                fallbackUrl = LivePortal.RAJ_SPPP.url,
-                defaultState = "rajasthan"
-            )
-            if (tenders.isNotEmpty()) {
-                tenders to PortalFetchStatus(
-                    portal = LivePortal.RAJ_SPPP,
-                    count = tenders.size,
-                    note = "Live from phone",
-                    succeeded = true,
-                    totalAvailable = tenders.size
-                )
-            } else {
-                emptyList<Tender>() to PortalFetchStatus(
-                    portal = LivePortal.RAJ_SPPP,
-                    count = 0,
-                    note = "Open Live tab",
-                    succeeded = false,
-                    totalAvailable = 0
-                )
+            val note = when {
+                hadCaptcha -> "Browser check — tap Live"
+                lastCode !in 200..299 -> "HTTP $lastCode — tap Live"
+                else -> "JS load — tap Live"
             }
+            emptyList<Tender>() to PortalFetchStatus(
+                portal = LivePortal.RAJ_SPPP,
+                count = 0,
+                note = note,
+                succeeded = false,
+                totalAvailable = 0
+            )
         } catch (e: Exception) {
             Log.w(TAG, "SPPP direct fetch failed", e)
             emptyList<Tender>() to PortalFetchStatus(
@@ -498,6 +535,7 @@ object DirectPortalFetcher {
         return try {
             executeGet(warmupUrl, cookies)
             var lastCode = 200
+            var hadCaptcha = false
             for (url in activeUrls) {
                 val resp = executeGet(
                     urlStr = url,
@@ -506,6 +544,7 @@ object DirectPortalFetcher {
                 )
                 lastCode = resp.code
                 if (resp.code !in 200..299) continue
+                if (looksLikeCaptchaBlock(resp.body)) hadCaptcha = true
                 val baseOrigin = URL(url).let { "${it.protocol}://${it.host}" }
                 val tenders = parseHtmlTenderTable(
                     html = resp.body,
@@ -524,7 +563,11 @@ object DirectPortalFetcher {
                     )
                 }
             }
-            val note = if (lastCode !in 200..299) "HTTP $lastCode — open Live tab" else "Open Live tab"
+            val note = when {
+                hadCaptcha -> "Browser check — tap Live"
+                lastCode !in 200..299 -> "HTTP $lastCode — tap Live"
+                else -> "JS load — tap Live"
+            }
             emptyList<Tender>() to PortalFetchStatus(
                 portal = portal,
                 count = 0,
@@ -544,6 +587,73 @@ object DirectPortalFetcher {
         }
     }
 
+    /**
+     * Converts read-only DOM table rows extracted by the in-app Chromium WebView
+     * into real [Tender] objects (used when a portal relies on JS/cookies/TLS browser checks).
+     */
+    fun parseExtractedJson(
+        portal: LivePortal,
+        rawJsonArray: String
+    ): List<Tender> {
+        val clean = rawJsonArray.trim()
+        if (!clean.startsWith("[")) return emptyList()
+        val baseOrigin = try {
+            URL(portal.url).let { "${it.protocol}://${it.host}" }
+        } catch (_: Exception) {
+            portal.homeUrl
+        }
+        val defaultState = if (portal == LivePortal.RAJ_EPROC || portal == LivePortal.RAJ_SPPP) "rajasthan" else "central"
+        val portalName = if (portal == LivePortal.CPPP) "CPPP" else portal.label
+        val deduped = LinkedHashMap<String, Tender>()
+        return try {
+            val arr = JSONArray(clean)
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val title = obj.optString("title").trim()
+                val dept = obj.optString("dept").trim().ifBlank { portalName }
+                val rawDate = obj.optString("date").trim()
+                val refId = obj.optString("refId").trim()
+                val rawHref = obj.optString("href").trim()
+                if (title.length < 10 || isJunkText("$title $dept")) continue
+
+                val closingIso = normalizeDateToIso(rawDate)
+                    ?: normalizeDateToIso(title)
+                    ?: continue
+                val rawId = refId.ifBlank {
+                    "${portalName.uppercase(Locale.US).replace(" ", "")}_${shaShort(title + closingIso)}"
+                }
+                val safeId = sanitizeDocId(rawId)
+                if (deduped.containsKey(safeId)) continue
+
+                val resolvedUrl = resolveUrl(baseOrigin, rawHref, portal.url)
+                val (city, state) = inferLocation(
+                    text = "$title $dept",
+                    defaultCity = if (defaultState == "rajasthan") "rajasthan" else "india",
+                    defaultState = defaultState
+                )
+                deduped[safeId] = Tender(
+                    docId = safeId,
+                    tenderId = rawId.take(64),
+                    title = title.take(260),
+                    department = dept.take(180),
+                    sourcePortal = portalName,
+                    city = city,
+                    state = state,
+                    category = inferCategory(title),
+                    estimatedValue = 0.0,
+                    emdAmount = 0.0,
+                    closingDate = closingIso,
+                    pdfUrl = resolvedUrl
+                )
+                if (deduped.size >= 200) break
+            }
+            deduped.values.toList()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed parsing extracted DOM JSON for ${portal.label}", e)
+            emptyList()
+        }
+    }
+
     private fun parseHtmlTenderTable(
         html: String,
         portalName: String,
@@ -552,26 +662,35 @@ object DirectPortalFetcher {
         defaultState: String
     ): List<Tender> {
         if (html.length < 200) return emptyList()
-        val rowRegex = Regex("<tr[^>]*>(.*?)</tr>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
+        // Match only innermost <tr> blocks so nested layout tables on NIC GePNIC pages don't corrupt rows
+        val innerRowRegex = Regex(
+            "<tr\\b[^>]*>((?:(?!<tr\\b|<table\\b).)*?)</tr>",
+            setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+        )
         val cellRegex = Regex("<td[^>]*>(.*?)</td>", setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL))
         val hrefRegex = Regex("href\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE)
 
-        val tenders = mutableListOf<Tender>()
-        for (rowMatch in rowRegex.findAll(html)) {
+        val deduped = LinkedHashMap<String, Tender>()
+        for (rowMatch in innerRowRegex.findAll(html)) {
             val rowHtml = rowMatch.groupValues[1]
-            val cells = cellRegex.findAll(rowHtml).map { stripHtml(it.groupValues[1]) }.toList()
-            if (cells.size < 4) continue
+            val cells = cellRegex.findAll(rowHtml).map { stripHtml(it.groupValues[1]) }.filter { it.isNotBlank() }.toList()
+            if (cells.size < 3) continue
 
-            val closingIso = cells.firstNotNullOfOrNull { normalizeDateToIso(it) } ?: continue
+            // Prefer closing date (last/latest valid date in row) over published date
+            val rowDates = cells.mapNotNull { normalizeDateToIso(it) }
+            if (rowDates.isEmpty()) continue
+            val closingIso = rowDates.maxOrNull() ?: continue
+
             val candidateTitle = cells
-                .filter { it.length >= 16 && normalizeDateToIso(it) == null }
+                .filter { it.length >= 12 && normalizeDateToIso(it) == null }
                 .maxByOrNull { it.length }
                 ?: continue
 
             if (isJunkText(candidateTitle)) continue
 
             val dept = cells.lastOrNull {
-                it != candidateTitle && it.length >= 6 && normalizeDateToIso(it) == null
+                it != candidateTitle && it.length >= 5 && normalizeDateToIso(it) == null &&
+                    !Regex("^\\d{1,4}\\.?$").matches(it)
             } ?: portalName
             if (isJunkText(dept)) continue
 
@@ -580,6 +699,7 @@ object DirectPortalFetcher {
             }
             val rawId = refMatch ?: "${portalName.uppercase(Locale.US).replace(" ", "")}_${shaShort(candidateTitle + closingIso)}"
             val safeId = sanitizeDocId(rawId)
+            if (deduped.containsKey(safeId)) continue
 
             val rawHref = hrefRegex.find(rowHtml)?.groupValues?.getOrNull(1).orEmpty()
             val resolvedUrl = resolveUrl(baseUrl, rawHref, fallbackUrl)
@@ -589,7 +709,7 @@ object DirectPortalFetcher {
                 defaultState = defaultState
             )
 
-            tenders += Tender(
+            deduped[safeId] = Tender(
                 docId = safeId,
                 tenderId = rawId.take(64),
                 title = candidateTitle.take(260),
@@ -603,9 +723,14 @@ object DirectPortalFetcher {
                 closingDate = closingIso,
                 pdfUrl = resolvedUrl
             )
-            if (tenders.size >= 200) break
+            if (deduped.size >= 200) break
         }
-        return tenders
+        return deduped.values.toList()
+    }
+
+    private fun looksLikeCaptchaBlock(html: String): Boolean {
+        val lower = html.lowercase(Locale.US)
+        return lower.contains("captcha") && !lower.contains("activetender") && !lower.contains("latest tender")
     }
 
     private data class HttpResponseData(val code: Int, val body: String)
@@ -613,29 +738,45 @@ object DirectPortalFetcher {
     private fun executeGet(
         urlStr: String,
         cookies: MutableMap<String, String>,
-        extraHeaders: Map<String, String> = emptyMap()
+        extraHeaders: Map<String, String> = emptyMap(),
+        maxRedirects: Int = 5
     ): HttpResponseData {
-        val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
-            requestMethod = "GET"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = true
-            setRequestProperty("User-Agent", USER_AGENT)
-            setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
-            setRequestProperty("Accept-Language", "en-IN,en;q=0.9,hi;q=0.8")
-            if (cookies.isNotEmpty()) {
-                setRequestProperty("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+        var currentUrl = urlStr
+        var redirectsLeft = maxRedirects
+        while (true) {
+            val conn = (URL(currentUrl).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = CONNECT_TIMEOUT_MS
+                readTimeout = READ_TIMEOUT_MS
+                instanceFollowRedirects = false
+                setRequestProperty("User-Agent", USER_AGENT)
+                setRequestProperty("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+                setRequestProperty("Accept-Language", "en-IN,en;q=0.9,hi;q=0.8")
+                if (cookies.isNotEmpty()) {
+                    setRequestProperty("Cookie", cookies.entries.joinToString("; ") { "${it.key}=${it.value}" })
+                }
+                extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
             }
-            extraHeaders.forEach { (k, v) -> setRequestProperty(k, v) }
-        }
-        return try {
-            captureCookies(conn, cookies)
-            val code = conn.responseCode
-            val stream = if (code in 200..399) conn.inputStream else conn.errorStream
-            val body = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use(BufferedReader::readText) }.orEmpty()
-            HttpResponseData(code, body)
-        } finally {
-            conn.disconnect()
+            try {
+                captureCookies(conn, cookies)
+                val code = conn.responseCode
+                if (code in listOf(301, 302, 303, 307, 308) && redirectsLeft > 0) {
+                    val location = conn.getHeaderField("Location")
+                    if (!location.isNullOrBlank()) {
+                        val nextUrl = URL(URL(currentUrl), location).toString()
+                        if (nextUrl.startsWith("https://")) {
+                            currentUrl = nextUrl
+                            redirectsLeft--
+                            continue
+                        }
+                    }
+                }
+                val stream = if (code in 200..399) conn.inputStream else conn.errorStream
+                val body = stream?.let { BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use(BufferedReader::readText) }.orEmpty()
+                return HttpResponseData(code, body)
+            } finally {
+                conn.disconnect()
+            }
         }
     }
 
