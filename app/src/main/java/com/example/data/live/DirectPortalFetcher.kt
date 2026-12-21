@@ -24,37 +24,43 @@ enum class LivePortal(
     val id: String,
     val label: String,
     val shortLabel: String,
-    val url: String
+    val url: String,
+    val homeUrl: String
 ) {
     GEM(
         id = "gem",
         label = "GeM Bids",
         shortLabel = "GeM",
-        url = "https://bidplus.gem.gov.in/all-bids"
+        url = "https://bidplus.gem.gov.in/all-bids",
+        homeUrl = "https://bidplus.gem.gov.in/all-bids"
     ),
     CPPP(
         id = "cppp",
         label = "CPPP Central",
         shortLabel = "CPPP",
-        url = "https://eprocure.gov.in/cppp/latestactivetendersnew/cpppdata"
+        url = "https://eprocure.gov.in/eprocure/app",
+        homeUrl = "https://eprocure.gov.in/cppp/"
     ),
     RAJ_EPROC(
         id = "raj_eproc",
         label = "eProc Rajasthan",
         shortLabel = "eProc Raj",
-        url = "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page"
+        url = "https://eproc.rajasthan.gov.in/nicgep/app",
+        homeUrl = "https://eproc.rajasthan.gov.in/"
     ),
     RAJ_SPPP(
         id = "raj_sppp",
         label = "SPPP Rajasthan",
         shortLabel = "SPPP Raj",
-        url = "https://sppp.rajasthan.gov.in/"
+        url = "https://sppp.rajasthan.gov.in/",
+        homeUrl = "https://sppp.rajasthan.gov.in/"
     ),
     CENTRAL_ETENDERS(
         id = "etenders",
         label = "Central eProc",
         shortLabel = "eTenders",
-        url = "https://etenders.gov.in/eprocure/app?page=FrontEndLatestActiveTenders&service=page"
+        url = "https://etenders.gov.in/eprocure/app",
+        homeUrl = "https://etenders.gov.in/eprocure/app"
     )
 }
 
@@ -364,11 +370,11 @@ object DirectPortalFetcher {
     private fun fetchCpppCentral(): Pair<List<Tender>, PortalFetchStatus> {
         val cookies = mutableMapOf<String, String>()
         return try {
-            executeGet("https://eprocure.gov.in/cppp/", cookies)
+            executeGet("https://eprocure.gov.in/eprocure/app", cookies)
             val resp = executeGet(
-                urlStr = LivePortal.CPPP.url,
+                urlStr = "https://eprocure.gov.in/eprocure/app?page=FrontEndActiveTenders&service=page",
                 cookies = cookies,
-                extraHeaders = mapOf("Referer" to "https://eprocure.gov.in/cppp/")
+                extraHeaders = mapOf("Referer" to "https://eprocure.gov.in/eprocure/app")
             )
             if (resp.code !in 200..299) {
                 return emptyList<Tender>() to PortalFetchStatus(

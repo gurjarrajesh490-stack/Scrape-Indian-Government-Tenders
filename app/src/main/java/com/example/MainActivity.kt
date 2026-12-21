@@ -327,7 +327,7 @@ private fun IndiaTenderHubApp() {
 
                         HubTab.LIVE -> LivePortalScreen(
                             selectedPortal = selectedLivePortal,
-                            activeCityFilter = uiState.filters.searchQuery,
+                            appFilters = uiState.filters,
                             onSelectPortal = { selectedLivePortal = it }
                         )
 
