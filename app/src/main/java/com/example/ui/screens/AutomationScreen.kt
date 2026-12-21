@@ -21,7 +21,10 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Storage
@@ -30,6 +33,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -37,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -44,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.model.TenderDataSource
 import com.example.ui.TendersUiState
+import com.example.util.TenderFormatters
 import com.example.ui.theme.CrispWhite
 import com.example.ui.theme.DeepNavy
 import com.example.ui.theme.LiveGreen
@@ -52,11 +58,13 @@ import com.example.ui.theme.LiveGreenBright
 import com.example.ui.theme.PortalBlue
 import com.example.ui.theme.PortalBlueBg
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AutomationScreen(
     uiState: TendersUiState,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val databaseId = stringResource(R.string.firestore_database_id)
 
@@ -156,6 +164,63 @@ fun AutomationScreen(
                         InfoCodeRow(label = "Tenders Path", value = "tenders/{tender_id}")
                         Spacer(modifier = Modifier.height(6.dp))
                         InfoCodeRow(label = "Bookmarks Path", value = "users/{uid}/savedTenders/{tender_id}")
+                    }
+                }
+            }
+        }
+
+        item(key = "official_portals") {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 720.dp)
+                    .padding(start = 16.dp, end = 16.dp, bottom = 14.dp)
+            ) {
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Column(modifier = Modifier.padding(16.dp)) {
+                        Text(
+                            text = "Open Official Live Portals",
+                            style = MaterialTheme.typography.titleMedium,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "If a portal blocks foreign datacenter IPs from auto-sync, open live bids directly in your browser:",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(
+                                "GeM Bids" to "https://bidplus.gem.gov.in/all-bids",
+                                "CPPP Central" to "https://eprocure.gov.in/cppp/latestactivetendersnew/cpppdata",
+                                "eProc Rajasthan" to "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page",
+                                "SPPP Rajasthan" to "https://sppp.rajasthan.gov.in/"
+                            ).forEach { (label, url) ->
+                                OutlinedButton(
+                                    onClick = { TenderFormatters.openExternalUrl(context, url) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .height(48.dp)
+                                        .testTag("open_portal_${label.lowercase().replace(" ", "_")}")
+                                ) {
+                                    Text(label, style = MaterialTheme.typography.labelLarge)
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                        contentDescription = "Open $label",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

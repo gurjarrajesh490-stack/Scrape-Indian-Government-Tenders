@@ -452,9 +452,124 @@ def cleanup_junk_docs(db) -> int:
     return removed
 
 
+def fetch_gem_bids(session: requests.Session, max_pages: int = 2, timeout: int = 18) -> List[Dict[str, Any]]:
+    """Best-effort live fetcher for GeM ongoing bids using session cookies + CSRF token."""
+    base_url = "https://bidplus.gem.gov.in/all-bids"
+    api_url = "https://bidplus.gem.gov.in/all-bids-data"
+    results: List[Dict[str, Any]] = []
+    try:
+        logger.info("[GeM] Warming up session: %s", base_url)
+        home_resp = session.get(base_url, headers=BROWSER_HEADERS, timeout=timeout)
+        logger.info("[GeM] Home HTTP %s (%d bytes)", home_resp.status_code, len(home_resp.text))
+        if home_resp.status_code != 200:
+            return []
+
+        csrf_token = session.cookies.get("csrf_bd_gem_nk") or ""
+        if not csrf_token:
+            match = re.search(r"csrf_bd_gem_nk['\"]?\s*[:=]\s*['\"]([A-Za-z0-9]+)['\"]", home_resp.text)
+            if match:
+                csrf_token = match.group(1)
+
+        if not csrf_token:
+            logger.warning("[GeM] csrf_bd_gem_nk token not found (WAF/JS challenge likely).")
+            return []
+
+        ajax_headers = dict(BROWSER_HEADERS)
+        ajax_headers.update({
+            "Accept": "application/json, text/javascript, */*; q=0.01",
+            "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+            "Origin": "https://bidplus.gem.gov.in",
+            "Referer": base_url,
+            "X-Requested-With": "XMLHttpRequest",
+        })
+
+        for page_num in range(1, max_pages + 1):
+            payload = {
+                "param": {"searchBid": "", "searchType": "fullText"},
+                "filter": {
+                    "bidStatusType": "ongoing_bids",
+                    "byType": "all",
+                    "highBidValue": "",
+                    "byEndDate": {"from": "", "to": ""},
+                    "sort": "Bid-End-Date-Oldest",
+                },
+                "page": page_num,
+            }
+            resp = session.post(
+                api_url,
+                data={
+                    "payload": json.dumps(payload),
+                    "csrf_bd_gem_nk": csrf_token,
+                },
+                headers=ajax_headers,
+                timeout=timeout,
+            )
+            logger.info("[GeM] API page %d HTTP %s (%d bytes)", page_num, resp.status_code, len(resp.text))
+            if resp.status_code != 200:
+                break
+            data = resp.json()
+            docs = (
+                data.get("response", {})
+                .get("response", {})
+                .get("docs", [])
+            )
+            if not isinstance(docs, list) or not docs:
+                snippet = re.sub(r"\s+", " ", resp.text[:250])
+                logger.info("[GeM] Empty docs on page %d. Preview: %s", page_num, snippet)
+                break
+
+            for doc in docs:
+                raw_bid_no = doc.get("b_bid_number")
+                bid_no = raw_bid_no[0] if isinstance(raw_bid_no, list) and raw_bid_no else str(raw_bid_no or "")
+                raw_cat = doc.get("b_category_name")
+                category_name = raw_cat[0] if isinstance(raw_cat, list) and raw_cat else str(raw_cat or "")
+                raw_min = doc.get("ba_official_details_minName")
+                ministry = raw_min[0] if isinstance(raw_min, list) and raw_min else str(raw_min or "")
+                raw_dept = doc.get("ba_official_details_deptName")
+                dept = raw_dept[0] if isinstance(raw_dept, list) and raw_dept else str(raw_dept or "")
+                raw_end = doc.get("final_end_date_sort")
+                end_date = raw_end[0] if isinstance(raw_end, list) and raw_end else str(raw_end or "")
+                raw_id = doc.get("b_id")
+                b_id = raw_id[0] if isinstance(raw_id, list) and raw_id else str(raw_id or "")
+
+                title = category_name.strip() or f"GeM Bid {bid_no}".strip()
+                if not title or is_junk_text(title):
+                    continue
+                department = " / ".join([p.strip() for p in (dept, ministry) if p and p.strip()]) or "GeM Buyer"
+                pdf_url = f"https://bidplus.gem.gov.in/showbidDocument/{b_id}" if b_id else base_url
+                city, state = infer_city_and_state(
+                    f"{title} {department}",
+                    default_city="delhi",
+                    default_state="central",
+                )
+                results.append({
+                    "tender_id": sanitize_tender_id(bid_no or f"GEM_{b_id}"),
+                    "title": title,
+                    "department": department,
+                    "source_portal": "GeM",
+                    "city": city,
+                    "state": state,
+                    "estimated_value": 0.0,
+                    "emd_amount": 0.0,
+                    "closing_date": end_date,
+                    "pdf_url": pdf_url,
+                })
+            time.sleep(1.5)
+
+        logger.info("[GeM] Parsed %d live bids.", len(results))
+    except Exception as exc:
+        logger.warning("[GeM] Fetch skipped: %s", exc)
+    return results
+
+
 def main() -> None:
     session = requests.Session()
     collected: List[Dict[str, Any]] = []
+    summary: Dict[str, int] = {}
+
+    gem_items = fetch_gem_bids(session)
+    summary["GeM"] = len(gem_items)
+    collected.extend(gem_items)
 
     sources = [
         {
@@ -495,10 +610,17 @@ def main() -> None:
         },
     ]
 
-    for idx, src in enumerate(sources):
-        if idx > 0:
-            time.sleep(REQUEST_DELAY_SECONDS)
-        collected.extend(fetch_portal(session, **src))
+    for src in sources:
+        time.sleep(REQUEST_DELAY_SECONDS)
+        items = fetch_portal(session, **src)
+        summary[src["source_portal"]] = len(items)
+        collected.extend(items)
+
+    logger.info("=== SCRAPE SUMMARY ===")
+    for portal_name, count in summary.items():
+        logger.info("  %-18s : %d tenders", portal_name, count)
+    logger.info("  %-18s : %d tenders", "TOTAL", len(collected))
+    logger.info("======================")
 
     if os.getenv("DRY_RUN") == "1":
         logger.info("DRY_RUN enabled. Total parsed: %d tenders.", len(collected))
