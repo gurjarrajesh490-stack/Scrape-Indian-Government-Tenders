@@ -93,7 +93,8 @@ class TenderViewModel(
         .flatMapLatest {
             repository.observeTenders()
                 .map { remoteTenders ->
-                    if (remoteTenders.isEmpty()) {
+                    val validTenders = remoteTenders.filterNot { isJunkTender(it) }
+                    if (validTenders.isEmpty()) {
                         CatalogSnapshot(
                             tenders = sampleFallback,
                             dataSource = TenderDataSource.FallbackSample,
@@ -102,7 +103,7 @@ class TenderViewModel(
                         )
                     } else {
                         CatalogSnapshot(
-                            tenders = remoteTenders,
+                            tenders = validTenders,
                             dataSource = TenderDataSource.FirestoreLive,
                             isLoading = false,
                             errorMessage = null
@@ -373,6 +374,14 @@ class TenderViewModel(
             SortOption.HIGHEST_VALUE -> filtered.sortedByDescending { it.estimatedValue }
             SortOption.NEWEST_FIRST -> filtered.sortedByDescending { it.updatedAt ?: Timestamp(0, 0) }
         }
+    }
+
+    private fun isJunkTender(tender: Tender): Boolean {
+        val combined = "${tender.title} ${tender.department}".lowercase()
+        return combined.contains("re-login") ||
+            combined.contains("click here to") ||
+            combined.contains("session expired") ||
+            combined.contains("for further information please")
     }
 
     private companion object {

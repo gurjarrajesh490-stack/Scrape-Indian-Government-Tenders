@@ -206,6 +206,32 @@ def normalize_record(record: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+JUNK_PHRASES = (
+    "re-login",
+    "click here to",
+    "for further information",
+    "session expired",
+    "your session",
+    "invalid session",
+    "copyright",
+    "disclaimer",
+    "visitor",
+    "skip to main",
+    "screen reader",
+    "best viewed",
+    "national informatics centre",
+    "user login",
+    "forgot password",
+    "site map",
+    "help desk",
+)
+
+
+def is_junk_text(text: str) -> bool:
+    lowered = text.lower()
+    return any(phrase in lowered for phrase in JUNK_PHRASES)
+
+
 def parse_nic_table_rows(
     html: str,
     base_url: str,
@@ -215,12 +241,18 @@ def parse_nic_table_rows(
     default_state: str = "central",
     max_items: int = 35,
 ) -> List[Dict[str, Any]]:
+    if is_junk_text(html[:800]) and "latest active tenders" not in html.lower() and "e-published" not in html.lower():
+        logger.warning("[%s] Received session-expired/login page instead of tender list.", source_portal)
+        return []
+
     soup = BeautifulSoup(html, "html.parser")
     tables = soup.find_all("table")
     logger.info("[%s] Found %d HTML tables (body len=%d).", source_portal, len(tables), len(html))
 
     # Candidate selectors used across CPPP / NIC GePNIC portals
-    candidate_rows = soup.select("table#table tr, table.list_table tr, table#activeTenders tr, table.table tr")
+    candidate_rows = soup.select(
+        "table#hiddenTable tr, table#table tr, table.list_table tr, table#activeTenders tr, table.table tr"
+    )
     if not candidate_rows:
         # Fallback: pick the largest table on the page
         best_table = max(tables, key=lambda t: len(t.find_all("tr")), default=None)
@@ -232,27 +264,35 @@ def parse_nic_table_rows(
 
     for row in candidate_rows:
         cells = row.find_all("td")
-        if len(cells) < 4:
+        if len(cells) < 5:
             continue
         texts = [re.sub(r"\s+", " ", c.get_text(" ", strip=True)) for c in cells]
         joined = " ".join(texts).lower()
 
-        # Skip header / footer / navigation rows
-        if "s.no" in joined or "tender title" in joined or "bid submission" in joined or "e-published date" in joined:
+        # Skip header / footer / navigation / session-expired rows
+        if (
+            "s.no" in joined
+            or "tender title" in joined
+            or "bid submission" in joined
+            or "e-published date" in joined
+            or is_junk_text(joined)
+        ):
             continue
 
         # Identify the title cell (longest descriptive cell or cell with a tender link)
         link_tag = row.find("a", href=True)
         link_text = re.sub(r"\s+", " ", link_tag.get_text(" ", strip=True)) if link_tag else ""
         title_cell = max(texts, key=len) if texts else ""
-        if len(link_text) >= 15:
+        if len(link_text) >= 15 and not is_junk_text(link_text):
             title_cell = link_text
-        if len(title_cell) < 12:
+        if len(title_cell) < 16 or is_junk_text(title_cell):
             continue
 
-        # Extract closing date (prefer a cell matching a date after the title)
+        # Extract closing date — real CPPP/GePNIC tender rows MUST contain at least one date
         date_cells = [t for t in texts if re.search(r"\d{1,2}[-/ ](?:[A-Za-z]{3}|\d{2})[-/ ]\d{2,4}", t)]
-        closing_raw = date_cells[1] if len(date_cells) >= 2 else (date_cells[0] if date_cells else "")
+        if not date_cells:
+            continue
+        closing_raw = date_cells[1] if len(date_cells) >= 2 else date_cells[0]
 
         # Extract reference/tender ID if present in brackets or separate short cell
         ref_id = ""
@@ -311,10 +351,20 @@ def fetch_portal(
     default_city: str = "delhi",
     default_state: str = "central",
     timeout: int = 18,
+    warmup_url: str = "",
 ) -> List[Dict[str, Any]]:
     try:
+        headers = dict(BROWSER_HEADERS)
+        if warmup_url:
+            logger.info("[%s] Warming up session cookie: %s", source_portal, warmup_url)
+            try:
+                session.get(warmup_url, headers=headers, timeout=timeout)
+                headers["Referer"] = warmup_url
+            except Exception as warm_exc:
+                logger.warning("[%s] Session warmup warning: %s", source_portal, warm_exc)
+
         logger.info("Fetching %s: %s", source_portal, url)
-        resp = session.get(url, headers=BROWSER_HEADERS, timeout=timeout)
+        resp = session.get(url, headers=headers, timeout=timeout)
         logger.info("[%s] HTTP %s (%d bytes)", source_portal, resp.status_code, len(resp.text))
         resp.raise_for_status()
         parsed = parse_nic_table_rows(
@@ -327,7 +377,7 @@ def fetch_portal(
         )
         logger.info("[%s] Parsed %d tenders.", source_portal, len(parsed))
         if not parsed:
-            snippet = re.sub(r"\s+", " ", resp.text[:300])
+            snippet = re.sub(r"\s+", " ", resp.text[:350])
             logger.info("[%s] HTML preview: %s", source_portal, snippet)
         return parsed
     except Exception as exc:
@@ -388,6 +438,20 @@ def upsert_tenders(db, tenders: List[Dict[str, Any]]) -> int:
     return written
 
 
+def cleanup_junk_docs(db) -> int:
+    """Deletes any previously ingested session-expired/re-login junk rows from Firestore."""
+    removed = 0
+    for doc in db.collection(COLLECTION_NAME).stream():
+        data = doc.to_dict() or {}
+        title = str(data.get("title", ""))
+        dept = str(data.get("department", ""))
+        if is_junk_text(f"{title} {dept}"):
+            doc.reference.delete()
+            removed += 1
+            logger.info("Deleted junk tender doc: %s (%s)", doc.id, title[:60])
+    return removed
+
+
 def main() -> None:
     session = requests.Session()
     collected: List[Dict[str, Any]] = []
@@ -400,6 +464,7 @@ def main() -> None:
             "default_city": "delhi",
             "default_state": "central",
             "timeout": 20,
+            "warmup_url": "https://eprocure.gov.in/cppp/",
         },
         {
             "url": "https://eprocure.gov.in/cppp/latestactivetendersnew/mmpdata",
@@ -408,6 +473,7 @@ def main() -> None:
             "default_city": "india",
             "default_state": "state",
             "timeout": 20,
+            "warmup_url": "https://eprocure.gov.in/cppp/",
         },
         {
             "url": "https://etenders.gov.in/eprocure/app?page=FrontEndLatestActiveTenders&service=page",
@@ -416,6 +482,7 @@ def main() -> None:
             "default_city": "delhi",
             "default_state": "central",
             "timeout": 18,
+            "warmup_url": "https://etenders.gov.in/eprocure/app",
         },
         {
             "url": "https://eproc.rajasthan.gov.in/nicgep/app?page=FrontEndLatestActiveTenders&service=page",
@@ -424,6 +491,7 @@ def main() -> None:
             "default_city": "jaipur",
             "default_state": "rajasthan",
             "timeout": 12,
+            "warmup_url": "https://eproc.rajasthan.gov.in/nicgep/app",
         },
     ]
 
@@ -438,11 +506,15 @@ def main() -> None:
             logger.info("Sample normalized: %s", {k: v for k, v in normalize_record(item).items() if k != "updated_at"})
         return
 
+    db = init_firestore_client()
+    cleaned = cleanup_junk_docs(db)
+    if cleaned:
+        logger.info("Cleaned up %d junk session/re-login document(s).", cleaned)
+
     if not collected:
-        logger.warning("No live records fetched in this cycle; exiting cleanly without overwriting existing data.")
+        logger.warning("No live records fetched in this cycle; exiting cleanly without overwriting valid data.")
         return
 
-    db = init_firestore_client()
     upsert_tenders(db, collected)
 
 

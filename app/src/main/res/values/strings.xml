@@ -11,11 +11,11 @@
     <string name="max_value_label">Max Tender Value</string>
     <string name="max_value_all">Any Value</string>
     <string name="max_value_hint">Only tenders up to this value will show until you change or reset this limit.</string>
-    <string name="stat_total_active">Total Active</string>
-    <string name="stat_city_count">Matching</string>
-    <string name="stat_closing_soon">Closing Soon</string>
+    <string name="stat_total_active">Total</string>
+    <string name="stat_city_count">Matched</string>
+    <string name="stat_closing_soon">Urgent</string>
     <string name="clear_search">Clear Search</string>
-    <string name="view_pdf">View / Download PDF</string>
+    <string name="view_pdf">View PDF</string>
     <string name="save_tender">Save Tender</string>
     <string name="saved_tender">Saved</string>
     <string name="sign_in_google">Sign in with Google</string>
